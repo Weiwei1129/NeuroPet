@@ -489,7 +489,7 @@ public final class Bubble {
 
     private static final List<Bubble> visible = new java.util.concurrent.CopyOnWriteArrayList<Bubble>();
 
-    private final JWindow win;
+    private JWindow win;
     private final Canvas canvas;
     private final Runnable onClick;
     private final boolean translucent;
@@ -509,38 +509,88 @@ public final class Bubble {
 
     public Bubble(Runnable onClick) {
         this.onClick = onClick;
-        win = new JWindow();
-        win.setAlwaysOnTop(true);
-        win.setFocusableWindowState(false);
-        try { win.setType(Window.Type.UTILITY); } catch (Throwable t) { }
         GraphicsDevice gd = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
         translucent = gd.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
-        if (translucent) win.setBackground(new Color(0, 0, 0, 0));
-        if (!Desktop.WIN && translucent) {
-            win.getRootPane().setOpaque(false);
-            win.getRootPane().setDoubleBuffered(false);
-            win.getLayeredPane().setOpaque(false);
-            win.getLayeredPane().setDoubleBuffered(false);
-            win.addPropertyChangeListener("graphicsConfiguration", e -> SwingUtilities.invokeLater(() -> {
-                if (win.isDisplayable()) {
-                    LinuxWindowAlpha.ensure(win);
-                    win.repaint();
-                }
-            }));
-        }
-        if (mockUnseen) win.setOpacity(0f);
         canvas = new Canvas();
         canvas.setOpaque(false);
         if (!Desktop.WIN) canvas.setDoubleBuffered(false);
-
-        win.setContentPane(canvas);
         canvas.addMouseListener(new MouseAdapter() {
             @Override public void mousePressed(MouseEvent e) { if (Bubble.this.onClick != null) Bubble.this.onClick.run(); }
         });
+        win = newWindow(argbOf(gd));
         revealTimer = new Timer(35, e -> {
             canvas.repaint();
             if (System.currentTimeMillis() - revealStart >= revealMs) ((Timer) e.getSource()).stop();
         });
+    }
+
+    /**
+     * Java 8 on X11 fixes a window's visual when the window is created, and with several
+     * monitors (Xinerama) it switches a window to the plain 24-bit configuration of a monitor
+     * as soon as the window is mostly on another one (XWindowPeer.checkIfOnNewScreen). Both
+     * show as a black box around the bubble. So the bubble window is always created with the
+     * ARGB configuration of the monitor it is about to appear on.
+     */
+    private static java.awt.GraphicsConfiguration argbOf(GraphicsDevice d) {
+        if (Desktop.WIN || d == null) return null;
+        try {
+            for (java.awt.GraphicsConfiguration c : d.getConfigurations())
+                if (c.isTranslucencyCapable()) return c;
+        } catch (Throwable t) { }
+        return null;
+    }
+
+    private static GraphicsDevice deviceAt(Rectangle r) {
+        GraphicsDevice best = null; long most = -1;
+        for (GraphicsDevice d : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+            Rectangle i = d.getDefaultConfiguration().getBounds().intersection(r);
+            long a = i.isEmpty() ? 0 : (long) i.width * i.height;
+            if (a > most) { most = a; best = d; }
+        }
+        return best;
+    }
+
+    private JWindow newWindow(java.awt.GraphicsConfiguration argb) {
+        final JWindow w = argb != null ? new JWindow(argb) : new JWindow();
+        w.setAlwaysOnTop(true);
+        w.setFocusableWindowState(false);
+        try { w.setType(Window.Type.UTILITY); } catch (Throwable t) { }
+        if (translucent) w.setBackground(new Color(0, 0, 0, 0));
+        if (!Desktop.WIN && translucent) {
+            w.getRootPane().setOpaque(false);
+            w.getRootPane().setDoubleBuffered(false);
+            w.getLayeredPane().setOpaque(false);
+            w.getLayeredPane().setDoubleBuffered(false);
+            w.addPropertyChangeListener("graphicsConfiguration", e -> SwingUtilities.invokeLater(() -> {
+                if (w.isDisplayable()) {
+                    LinuxWindowAlpha.ensure(w);
+                    w.repaint();
+                }
+            }));
+        }
+        if (mockUnseen) w.setOpacity(0f);
+        w.setContentPane(canvas);
+        return w;
+    }
+
+    /**
+     * Before the bubble goes to {@code target}: if that is mostly on another monitor than the
+     * window was made for, swap in a window made for that monitor first. Otherwise Java would
+     * switch the existing window to that monitor's opaque configuration (black box).
+     */
+    private void matchMonitor(Rectangle target) {
+        if (Desktop.WIN || !translucent) return;
+        GraphicsDevice want = deviceAt(target);
+        if (want == null || want == win.getGraphicsConfiguration().getDevice()) return;
+        java.awt.GraphicsConfiguration argb = argbOf(want);
+        if (argb == null) return;
+        JWindow old = win;
+        boolean wasVisible = old.isVisible();
+        win = newWindow(argb);
+        win.setBounds(target);
+        if (wasVisible) win.setVisible(true);
+        old.setVisible(false);
+        old.dispose();
     }
 
     /** Old entry point (no mascot known): shows above the given bounds. */
@@ -576,7 +626,24 @@ public final class Bubble {
                 place(m != null ? null : fallbackBounds);
                 if (!translucent) { try { win.setShape(bubbleShape(w, h, style.tail(), tailX, tailDown)); } catch (Throwable t) { } }
                 canvas.repaint();
-                if (!win.isVisible()) win.setVisible(true);
+                if (!win.isVisible()) {
+                    // Show it invisible first and fade in after the first paint, so the
+                    // compositor never shows an unpainted (black) frame on Linux.
+                    boolean hide = !Desktop.WIN && translucent && !mockUnseen;
+                    if (hide) { try { win.setOpacity(0f); } catch (Throwable t) { hide = false; } }
+                    win.setVisible(true);
+                    if (hide) {
+                        canvas.paintImmediately(0, 0, w, h);
+                        Timer t = new Timer(40, e -> { try { win.setOpacity(1f); } catch (Throwable x) { } });
+                        t.setRepeats(false);
+                        t.start();
+                    }
+                }
+                // Java 8 on X11 may give a new window an opaque visual even with a
+                // transparent background (black box behind the text). The mascot
+                // windows re-check this every frame; do the same when a bubble shows.
+                if (!Desktop.WIN && translucent && !LinuxWindowAlpha.ensure(win)) win.setShape(bubbleShape(w, h, style.tail(), tailX, tailDown));
+                canvas.repaint();
                 if (revealMs > 0) revealTimer.restart(); else revealTimer.stop();
             } catch (Throwable t) {
                 log.log(Level.FINE, "bubble show", t);
@@ -629,6 +696,7 @@ public final class Bubble {
         tailDown = down;
         tailX = tx;
         if (reshape) { try { win.setShape(bubbleShape(w, h, style.tail(), tailX, tailDown)); } catch (Throwable t) { } }
+        matchMonitor(new Rectangle(x, y, w, h));
         if (win.getX() != x || win.getY() != y) win.setLocation(x, y);
         if (tail) canvas.repaint();
     }
