@@ -16,6 +16,13 @@ A desktop pet with Neuro, Evil and Vedal (fan-made, not official).
 
 ### Linux (experimental, X11 / XWayland)
 
+**Packages:** releases can include ready-made Linux packages that bundle Java 8:
+an AppImage (any distro), `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE) and
+`.pkg.tar.zst` (Arch). Install it and start *NeuroPet* from the app menu, or run
+`neuropet`. Your data lives in `~/.local/share/neuropet`. See
+[packaging/linux/README.md](packaging/linux/README.md) for details and how to build them.
+The manual steps below are for running from source.
+
 The Java desktop pet can be built from source on Linux. It still needs a
 Java **8 desktop JDK** (the original animation engine uses Nashorn) and an
 X11-capable display. On KDE Plasma/Bazzite use XWayland in your Wayland session

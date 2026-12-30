@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.weiwei1129.NeuroPet</id>
+  <name>NeuroPet</name>
+  <summary>Desktop pet with Neuro, Evil and Vedal (fan-made, unofficial)</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only AND CC-BY-NC-SA-4.0 AND CC-BY-3.0</project_license>
+  <description>
+    <p>NeuroPet puts Neuro, Evil and Vedal on your desktop. They walk around, talk,
+    sing the official instrumentals and react to you. Fan-made and not affiliated with Vedal.</p>
+    <p>Linux support is experimental and needs X11 or XWayland.</p>
+  </description>
+  <launchable type="desktop-id">neuropet.desktop</launchable>
+  <url type="homepage">https://github.com/Weiwei1129/NeuroPet</url>
+  <content_rating type="oars-1.1"/>
+</component>

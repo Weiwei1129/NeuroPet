@@ -1,0 +1,83 @@
+#!/bin/sh
+# NeuroPet launcher for Linux packages (deb / rpm / Arch / AppImage).
+#
+# The program expects to run from a writable folder (it saves settings, memory,
+# song lists, generated voice lines ... next to itself). The packaged files are
+# read-only, so on start a per-user copy is prepared in
+#   ${XDG_DATA_HOME:-~/.local/share}/neuropet
+# Big files (images, sounds, fonts, jars) are symlinked, small text files are
+# copied so the program can rewrite them. User data is never overwritten.
+set -eu
+
+APP_DIR=${NEUROPET_APP_DIR:-}
+if [ -z "$APP_DIR" ]; then
+    if [ -n "${APPDIR:-}" ] && [ -d "$APPDIR/usr/lib/neuropet" ]; then
+        APP_DIR=$APPDIR/usr/lib/neuropet          # AppImage
+    else
+        APP_DIR=/usr/lib/neuropet                 # deb / rpm / Arch
+    fi
+fi
+USER_DIR=${NEUROPET_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/neuropet}
+
+if [ -z "${DISPLAY:-}" ]; then
+    echo "NeuroPet needs X11 or XWayland (DISPLAY is not set)." >&2
+    exit 1
+fi
+
+# Files the user (or the program on the user's behalf) owns: never replaced.
+is_user_file() {
+    case "$1" in
+        conf/settings.properties|conf/theme.properties) return 0 ;;
+    esac
+    return 1
+}
+# Small text files are copied (the program rewrites some of them in place),
+# everything else is symlinked.
+is_text() {
+    case "$1" in
+        *.txt|*.tsv|*.properties|*.xml|*.xsd|*.json|*.lrc|*.cfg|*.ini|*.py) return 0 ;;
+    esac
+    return 1
+}
+
+prepare() {
+    mkdir -p "$USER_DIR"
+    # All file links go through this one link, so only it has to follow the
+    # package when it moves (the AppImage is mounted at a new path every start).
+    ln -sfn "$APP_DIR" "$USER_DIR/.pkg"
+    stamp="$USER_DIR/.package-version"
+    want=$(cat "$APP_DIR/.package-version" 2>/dev/null || echo unknown)
+    have=$(cat "$stamp" 2>/dev/null || echo none)
+    [ "$want" = "$have" ] && [ -e "$USER_DIR/Neurolings.jar" ] && return 0
+
+    echo "NeuroPet: preparing $USER_DIR ($have -> $want)" >&2
+    # Remove links that point into the package but whose target is gone (old versions).
+    find "$USER_DIR" -type l ! -exec test -e {} \; -delete 2>/dev/null || true
+    (cd "$APP_DIR" && find . -path ./jre -prune -o -type d -print) | while IFS= read -r d; do
+        mkdir -p "$USER_DIR/$d"
+    done
+    (cd "$APP_DIR" && find . -path ./jre -prune -o -type f -print) | while IFS= read -r f; do
+        f=${f#./}
+        [ "$f" = ".package-version" ] && continue
+        dst="$USER_DIR/$f"
+        if is_text "$f"; then
+            if is_user_file "$f" && [ -e "$dst" ] && [ ! -L "$dst" ]; then
+                continue                                  # keep the user's settings
+            fi
+            rm -f "$dst"; cp "$APP_DIR/$f" "$dst"; chmod u+w "$dst"
+        else
+            if [ -L "$dst" ] || [ ! -e "$dst" ]; then
+                ln -sfn "$USER_DIR/.pkg/$f" "$dst"
+            fi                                            # a real file = user's own, keep it
+        fi
+    done
+    echo "$want" > "$stamp"
+}
+
+prepare
+cd "$USER_DIR"
+
+JAVA=$APP_DIR/jre/bin/java
+[ -x "$JAVA" ] || JAVA=${JAVA_HOME:+$JAVA_HOME/bin/}java
+exec "$JAVA" -Xmx512m -Dfile.encoding=UTF-8 -Dsun.java2d.opengl=false \
+    -Dsun.java2d.xrender=true -jar Neurolings.jar "$@"

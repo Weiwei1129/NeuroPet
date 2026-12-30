@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NeuroPet
+GenericName=Desktop Pet
+Comment=Desktop pet with Neuro, Evil and Vedal (fan-made, unofficial)
+Exec=neuropet
+Icon=neuropet
+Terminal=false
+Categories=Game;Amusement;
+Keywords=Neuro;Evil;Vedal;Shimeji;Pet;
+StartupWMClass=com-group_finity-mascot-Main

@@ -1,0 +1,45 @@
+# Binary repackaging spec, filled in by build-packages.sh (the tree is prepared there).
+Name:           neuropet
+Version:        @VERSION@
+Release:        @RELEASE@
+Summary:        @SUMMARY@
+License:        @LICENSE@
+URL:            @URL@
+
+# The bundled Java runtime must not add automatic dependencies/provides.
+AutoReqProv:    no
+# Dependencies by soname so the same rpm works on Fedora and openSUSE.
+Requires:       libX11.so.6()(64bit)
+Requires:       libXext.so.6()(64bit)
+Requires:       libXrender.so.1()(64bit)
+Requires:       libXtst.so.6()(64bit)
+Requires:       libXi.so.6()(64bit)
+Requires:       libfreetype.so.6()(64bit)
+Requires:       libfontconfig.so.1()(64bit)
+Requires:       libasound.so.2()(64bit)
+Recommends:     python3-dbus
+Recommends:     python3-gobject
+
+%global debug_package %{nil}
+%global __strip /bin/true
+%global __brp_strip %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+
+%description
+Neuro, Evil and Vedal walk around your desktop, talk, sing and react to you.
+Fan-made, not affiliated with Vedal. Linux support is experimental and needs
+X11 or XWayland. Bundles a Java 8 runtime (Eclipse Temurin).
+
+%install
+mkdir -p %{buildroot}
+cp -a @ROOT@/usr %{buildroot}/
+
+%files
+%license /usr/share/licenses/neuropet
+%doc /usr/share/doc/neuropet
+/usr/bin/neuropet
+/usr/lib/neuropet
+/usr/share/applications/neuropet.desktop
+/usr/share/metainfo/io.github.weiwei1129.NeuroPet.metainfo.xml
+/usr/share/icons/hicolor/*/apps/neuropet.png

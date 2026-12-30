@@ -1,0 +1,54 @@
+name: Linux packages
+
+# Builds AppImage, .deb, .rpm and Arch packages from the NeuroPet_lite.zip of a
+# release and attaches them to that release. Can also be started by hand.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package (e.g. v2026.12.30)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm zstd xz-utils python3-pil libfuse2t64
+
+      - name: Download NeuroPet_lite.zip of this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --pattern NeuroPet_lite.zip --dir dl
+
+      - name: Build packages
+        run: JDK8_HOME="$JAVA_HOME" sh packaging/linux/build-packages.sh dl/NeuroPet_lite.zip dist
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv dist/SHA256SUMS "dist/SHA256SUMS-$TARGET_ARCH"
+          gh release upload "$TAG" dist/* --clobber
