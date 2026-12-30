@@ -112,6 +112,7 @@ public class Main {
     }
 
     public void run() {
+        com.group_finity.mascot.generic.WaylandDesktop.start();
         this.platform = System.getProperty("sun.arch.data.model").equals("64") ? Platform.x86_64 : Platform.x86;
         this.properties = new Properties();
         File settingsFile = new File("./conf/settings.properties");
@@ -355,8 +356,6 @@ public class Main {
     private void createTrayIcon() {
         log.log(Level.INFO, "create a tray icon");
         if (com.sun.jna.Platform.isLinux()) {
-            // KDE's XEmbed tray bridge may not forward all Java mouse events.
-            // Always provide a normal taskbar window as well as a native AWT tray menu.
             javax.swing.SwingUtilities.invokeLater(() -> createLinuxControls());
             return;
         }
@@ -666,20 +665,27 @@ public class Main {
 
     private void showLinuxControls() {
         if (linuxControls == null) createLinuxControls();
+        if (!linuxControls.isDisplayable()) {
+            linuxControls.pack();
+            linuxControls.setLocationRelativeTo(null);
+        }
         linuxControls.setVisible(true);
-        linuxControls.setExtendedState(JFrame.NORMAL);
+        if (!com.group_finity.mascot.generic.WaylandDesktop.enabled()) linuxControls.setExtendedState(JFrame.NORMAL);
         linuxControls.toFront();
     }
 
     private void createLinuxControls() {
         if (linuxControls != null) return;
+        boolean nativeWayland = com.group_finity.mascot.generic.WaylandDesktop.enabled();
         linuxControls = new JFrame("NeuroPet");
-        linuxControls.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
-        linuxControls.addWindowListener(new java.awt.event.WindowAdapter() {
-            @Override public void windowClosing(java.awt.event.WindowEvent e) {
-                linuxControls.setExtendedState(JFrame.ICONIFIED);
-            }
-        });
+        linuxControls.setDefaultCloseOperation(nativeWayland ? JFrame.DISPOSE_ON_CLOSE : JFrame.DO_NOTHING_ON_CLOSE);
+        if (!nativeWayland) {
+            linuxControls.addWindowListener(new java.awt.event.WindowAdapter() {
+                @Override public void windowClosing(java.awt.event.WindowEvent e) {
+                    linuxControls.setExtendedState(JFrame.ICONIFIED);
+                }
+            });
+        }
         try {
             linuxControls.setIconImage(ImageIO.read(new File("./img/icon.png")));
         } catch (Exception ignored) { }
@@ -701,10 +707,12 @@ public class Main {
         exit.addActionListener(e -> exit());
         for (JButton b : new JButton[]{settings, choose, summon, pause, exit}) controls.add(b);
         linuxControls.setContentPane(controls);
-        linuxControls.pack();
-        linuxControls.setLocationRelativeTo(null);
-        linuxControls.setVisible(true);
-        linuxControls.setExtendedState(JFrame.ICONIFIED);
+        if (!nativeWayland) {
+            linuxControls.pack();
+            linuxControls.setLocationRelativeTo(null);
+            linuxControls.setVisible(true);
+            linuxControls.setExtendedState(JFrame.ICONIFIED);
+        }
         com.group_finity.mascot.neuro.LinuxTray.start(command -> {
             switch (command) {
                 case "OPEN": showLinuxControls(); break;
@@ -720,7 +728,9 @@ public class Main {
 
     private void createLinuxAwtTray() {
         if (!SystemTray.isSupported()) {
-            log.log(Level.INFO, "System tray unavailable; use the NeuroPet taskbar window");
+            log.log(Level.INFO, com.group_finity.mascot.generic.WaylandDesktop.enabled()
+                    ? "System tray unavailable; use the pet context menu"
+                    : "System tray unavailable; use the NeuroPet taskbar window");
             return;
         }
         try {

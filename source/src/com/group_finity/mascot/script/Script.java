@@ -1,0 +1,107 @@
+package com.group_finity.mascot.script;
+
+import com.group_finity.mascot.Main;
+import com.group_finity.mascot.exception.VariableException;
+import java.lang.reflect.Proxy;
+
+import javax.script.Compilable;
+import javax.script.CompiledScript;
+import javax.script.ScriptEngine;
+import javax.script.ScriptException;
+
+/**
+ * Original Author: Yuki Yamada of <a href="http://www.group-finity.com/Shimeji/">Group Finity</a>
+ * <p>
+ * Currently developed by Shimeji-ee Group.
+ */
+public class Script extends Variable {
+
+    private static final ScriptEngine engine = createEngine();
+
+    private static ScriptEngine createEngine() {
+        String api = System.getProperty("java.specification.version").equals("1.8")
+                ? "jdk.nashorn.api.scripting." : "org.openjdk.nashorn.api.scripting.";
+        try {
+            Class<?> factory = Class.forName(api + "NashornScriptEngineFactory");
+            Class<?> filter = Class.forName(api + "ClassFilter");
+            Object guard = Proxy.newProxyInstance(filter.getClassLoader(), new Class<?>[]{filter},
+                    (proxy, method, args) -> ScriptFilter.exposeToScripts((String) args[0]));
+            return (ScriptEngine) factory.getMethod("getScriptEngine", filter)
+                    .invoke(factory.getDeclaredConstructor().newInstance(), guard);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Standalone Nashorn is required on this Java runtime", e);
+        }
+    }
+
+    private final String source;
+
+    private final boolean clearAtInitFrame;
+
+    private final CompiledScript compiled;
+
+    private Object value;
+
+    public Script(final String source, final boolean clearAtInitFrame) throws VariableException {
+
+        this.source = source;
+        this.clearAtInitFrame = clearAtInitFrame;
+        try {
+            compiled = ((Compilable) engine).compile(this.source);
+        } catch (final ScriptException e) {
+            throw new VariableException(Main.getInstance().getLanguageBundle().getString("ScriptCompilationErrorMessage") + ": " + this.source, e);
+        }
+    }
+
+    @Override
+    public String toString() {
+        return isClearAtInitFrame() ? "#{" + getSource() + "}" : "${" + getSource() + "}";
+    }
+
+    @Override
+    public void init() {
+        setValue(null);
+    }
+
+    @Override
+    public void initFrame() {
+        if (isClearAtInitFrame()) {
+            setValue(null);
+        }
+    }
+
+    @Override
+    public synchronized Object get(final VariableMap variables) throws VariableException {
+
+        if (getValue() != null) {
+            return getValue();
+        }
+
+        try {
+            setValue(getCompiled().eval(variables));
+        } catch (final ScriptException e) {
+            throw new VariableException(Main.getInstance().getLanguageBundle().getString("ScriptEvaluationErrorMessage") + ": " + source, e);
+        }
+
+        return getValue();
+    }
+
+    private void setValue(final Object value) {
+        this.value = value;
+    }
+
+    private Object getValue() {
+        return value;
+    }
+
+    private boolean isClearAtInitFrame() {
+        return clearAtInitFrame;
+    }
+
+    private CompiledScript getCompiled() {
+        return compiled;
+    }
+
+    private String getSource() {
+        return source;
+    }
+}

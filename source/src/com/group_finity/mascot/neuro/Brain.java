@@ -583,6 +583,7 @@ public final class Brain {
 
     static Point cursorNow() {
         if (mockCursor != null) return mockCursor;
+        if (com.group_finity.mascot.generic.WaylandDesktop.enabled()) return com.group_finity.mascot.generic.WaylandDesktop.pointer();
         try { PointerInfo pi = MouseInfo.getPointerInfo(); return pi == null ? null : pi.getLocation(); } catch (Throwable t) { return null; }
     }
 

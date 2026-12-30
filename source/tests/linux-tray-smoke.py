@@ -50,18 +50,28 @@ def run():
         client = dbus.SessionBus(private=True)
         item = client.get_object(service, "/StatusNotifierItem")
         props = dbus.Interface(item, PROPS)
+        menu_only = os.environ.get("NEUROPET_TRAY_MENU_ONLY") == "1"
         assert str(props.Get(SNI, "Menu")) == "/Menu"
         assert props.Get(SNI, "Title") == "NeuroPet"
+        assert bool(props.Get(SNI, "ItemIsMenu")) == menu_only
         menu_obj = client.get_object(service, "/Menu")
         menu = dbus.Interface(menu_obj, MENU)
         revision, layout = menu.GetLayout(0, -1, [])
         assert revision == 1
         entries = {int(child[0]): child[1] for child in layout[2]}
+        assert entries[1]["label"] == "NeuroPet controls"
         assert entries[2]["label"] == "Settings"
         assert entries[6]["label"] == "Exit"
         assert entries[5]["type"] == "separator"
         menu.Event(2, "clicked", dbus.Int32(0), dbus.UInt32(0))
         assert read_line(helper) == "SETTINGS"
+        dbus.Interface(item, SNI).ContextMenu(0, 0)
+        if menu_only:
+            assert not select.select([helper.stdout], [], [], 0.2)[0], "opening the tray menu showed controls"
+        else:
+            assert read_line(helper) == "OPEN"
+        menu.Event(1, "clicked", dbus.Int32(0), dbus.UInt32(0))
+        assert read_line(helper) == "OPEN"
         dbus.Interface(item, SNI).Activate(0, 0)
         assert read_line(helper) == "OPEN"
         menu.Event(6, "clicked", dbus.Int32(0), dbus.UInt32(0))

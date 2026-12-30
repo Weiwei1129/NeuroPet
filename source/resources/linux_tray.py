@@ -64,6 +64,7 @@ class Item(Properties):
     def __init__(self, name, icon):
         super().__init__(name, "/StatusNotifierItem")
         self.icons = pixmaps(icon)
+        self.menu_only = os.environ.get("NEUROPET_TRAY_MENU_ONLY") == "1"
 
     def properties(self, interface):
         if interface != SNI:
@@ -76,7 +77,7 @@ class Item(Properties):
             "IconPixmap": self.icons, "IconThemePath": "",
             "OverlayIconName": "", "OverlayIconPixmap": empty,
             "AttentionIconName": "", "AttentionIconPixmap": empty,
-            "AttentionMovieName": "", "ItemIsMenu": dbus.Boolean(False),
+            "AttentionMovieName": "", "ItemIsMenu": dbus.Boolean(self.menu_only),
             "Menu": dbus.ObjectPath("/Menu"),
             "ToolTip": dbus.Struct(("", self.icons, "NeuroPet", "Desktop pets"),
                                     signature="sa(iiay)ss"),
@@ -94,7 +95,8 @@ class Item(Properties):
     def ContextMenu(self, x, y):
         # Menu-aware hosts read /Menu and show the native context menu.
         # Legacy hosts can still open the regular controls.
-        emit("OPEN")
+        if not self.menu_only:
+            emit("OPEN")
 
     @dbus.service.method(SNI, in_signature="is", out_signature="")
     def Scroll(self, delta, orientation):

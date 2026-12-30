@@ -16,10 +16,9 @@ A desktop pet with Neuro, Evil and Vedal (fan-made, not official).
 
 ### Linux (experimental, X11 / XWayland)
 
-The Java desktop pet can be built from source on Linux. It still needs a
-Java **8 desktop JDK** (the original animation engine uses Nashorn) and an
-X11-capable display. On KDE Plasma/Bazzite use XWayland in your Wayland session
-or an X11 session. This does not add a native Wayland surface protocol.
+Build the Java desktop pet with a **Java 8 desktop JDK**. The default Linux
+launcher uses an X11 or XWayland display. See the native Wayland setup below
+for compositors that support layer shell.
 
 1. Extract the existing NeuroPet Lite package to a folder you can write to,
    retaining its `conf`, `img`, `lib` and other assets. The bundled Windows
@@ -51,8 +50,32 @@ local model can be provided by a separately installed Ollama with the URL
 and model configured in Settings. Use the recorded-line fallback, and rebuild
 the JAR manually for updates. The Linux build and synthetic GUI tests were
 run on KDE Plasma/XWayland with uneven stacked monitors; compositor-specific
-visual behavior, native Wayland, audio and Windows-specific features remain
+visual behavior, audio and Windows-specific features remain
 experimental or unverified.
+
+### Linux (experimental, native Wayland)
+
+1. Build and copy the JAR and `Start.sh` as above. Install Python 3,
+   PyGObject with Cairo, GTK 3 and GTK Layer Shell introspection. On Debian
+   and Ubuntu the relevant packages are `python3-gi-cairo`, `gir1.2-gtk-3.0`
+   and `gir1.2-gtklayershell-0.1`.
+2. Run `sh source/package/prepare-wayland.sh /path/to/NeuroPet` from the
+   repository to install standalone Nashorn in the extracted folder.
+3. In a Wayland session with `zwlr_layer_shell_v1`, run:
+   ```sh
+   NEUROPET_WAYLAND_JAVA_HOME=/path/to/jbr sh /path/to/NeuroPet/Start.sh --wayland
+   ```
+   The JetBrains Runtime must include WLToolkit. The launcher also looks
+   for a `wayland-jre` directory in the extracted folder.
+
+Pets and captions use transparent layer-shell surfaces with an input
+region based on their visible pixels. The right-click menu uses the same
+layer-shell renderer and opens beside the pet. Settings and controls use
+native Wayland Swing windows. Open **NeuroPet controls** from the tray icon.
+The window manager's close button closes the controls while the pets keep
+running. Pointer tracking is limited to NeuroPet
+surfaces and active drags. File drops onto pets and positioning of secondary effects
+such as props and toasts have not been ported.
 
 ### Updating a pet you already have
 

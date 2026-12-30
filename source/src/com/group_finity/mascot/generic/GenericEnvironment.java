@@ -72,8 +72,13 @@ public class GenericEnvironment extends Environment {
         updateAreas(workAreas, work);
         screen.set(MonitorGeometry.bounds(new ArrayList<Rectangle>(physical.values())));
         complexScreen.set(physical);
-        PointerInfo pointer = MouseInfo.getPointerInfo();
-        if (pointer != null && containsPhysical(pointer.getLocation())) cursor.set(pointer.getLocation());
+        Point p;
+        if (WaylandDesktop.enabled()) p = WaylandDesktop.pointer();
+        else {
+            PointerInfo pointer = MouseInfo.getPointerInfo();
+            p = pointer == null ? null : pointer.getLocation();
+        }
+        if (p != null && containsPhysical(p)) cursor.set(p);
         else cursor.set(new Point(cursor.getX(), cursor.getY()));
         activeIE.setVisible(false);
     }

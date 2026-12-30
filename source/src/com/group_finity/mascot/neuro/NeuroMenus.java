@@ -323,7 +323,8 @@ public final class NeuroMenus {
         popup.addPopupMenuListener(new PopupMenuListener() {
             ClickAway watch;
             @Override public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
-                watch = ClickAway.start(NeuroMenus::openPopupBounds, close);
+                if (!com.group_finity.mascot.generic.WaylandDesktop.enabled())
+                    watch = ClickAway.start(NeuroMenus::openPopupBounds, close);
                 live.start();
             }
             @Override public void popupMenuWillBecomeInvisible(PopupMenuEvent e) { if (watch != null) watch.stop(); live.stop(); }
