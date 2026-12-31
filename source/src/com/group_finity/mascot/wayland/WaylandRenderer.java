@@ -19,6 +19,7 @@ import com.sun.jna.ptr.IntByReference;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.io.IOException;
+import java.util.Arrays;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -417,6 +418,7 @@ public final class WaylandRenderer implements Runnable {
         Pointer surface;
         LinuxHelper.FileDrag drag;
         final List<Rectangle> mask = new ArrayList<>();
+        int[] lastPixels; // pixel data last painted to the Cairo surface
 
         Sprite(int id) { this.id = id; }
 
@@ -429,12 +431,20 @@ public final class WaylandRenderer implements Runnable {
             int newWidth = original.getWidth();
             int newHeight = original.getHeight();
             boolean dimsChanged = (newWidth != width || newHeight != height);
+            int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, newWidth, newHeight, null);
+            if (!dimsChanged && surface != null && bytes != null && lastPixels != null
+                    && Arrays.equals(lastPixels, pixels)) {
+                // Pixel data is identical to what is already rendered: no revision bump,
+                // no Memory write, no Cairo paint. Position-only changes are handled by
+                // SpriteSurface.update() via the moved flag.
+                return;
+            }
             if (!dimsChanged && surface != null && bytes != null) {
                 // Same dimensions as before: reuse the existing Cairo surface and Memory.
                 // Only the pixel contents changed (e.g. mouth opening); the click-through
                 // mask is unaffected unless the silhouette changes.
                 revision = ++nextRevision;
-                int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, newWidth, newHeight, null);
+                lastPixels = pixels;
                 ByteBuffer bb = ByteBuffer.allocate(pixels.length * 4).order(ByteOrder.nativeOrder());
                 bb.asIntBuffer().put(pixels);
                 byte[] data = bb.array();
@@ -448,7 +458,7 @@ public final class WaylandRenderer implements Runnable {
             width = newWidth;
             height = newHeight;
             revision = ++nextRevision;
-            int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, width, height, null);
+            lastPixels = pixels;
             ByteBuffer bb = ByteBuffer.allocate(pixels.length * 4).order(ByteOrder.nativeOrder());
             bb.asIntBuffer().put(pixels);
             byte[] data = bb.array();
@@ -490,6 +500,7 @@ public final class WaylandRenderer implements Runnable {
             if (bytes != null) bytes.close();
             surface = null;
             bytes = null;
+            lastPixels = null;
             mask.clear();
         }
     }
