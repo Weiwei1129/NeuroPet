@@ -68,7 +68,7 @@ public final class GtkNative {
         void gtk_target_list_unref(Pointer targets);
         Pointer gtk_drag_begin_with_coordinates(Pointer widget, Pointer targets, int actions, int button,
                                                Pointer event, int x, int y);
-        void gtk_drag_set_icon_default(Pointer context);
+        void gtk_drag_set_icon_surface(Pointer context, Pointer surface);
     }
 
     public interface Gdk extends Library {

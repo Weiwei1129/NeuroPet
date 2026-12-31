@@ -55,10 +55,10 @@ experimental or unverified.
 
 ### Linux (experimental, native Wayland)
 
-1. Build and copy the JAR and `Start.sh` as above. Install Python 3, GTK 3
-   and PyGObject with Cairo. On Debian and Ubuntu, install
-   `python3-gi-cairo` and `gir1.2-gtk-3.0`. For compositors that support
-   Layer Shell, also install `gir1.2-gtklayershell-0.1`.
+1. Build and copy the JAR and `Start.sh` as above. Install GTK 3, GLib/GIO,
+   and Cairo. On Debian and Ubuntu, GTK 3 is packaged as `libgtk-3-0t64`
+   or `libgtk-3-0`, depending on the release. For compositors that support
+   Layer Shell, also install `libgtk-layer-shell0`.
 2. Run `sh source/package/prepare-wayland.sh /path/to/NeuroPet` from the
    repository to install standalone Nashorn in the extracted folder.
 3. In a Wayland session with `zwlr_layer_shell_v1` or the GNOME extension
@@ -83,10 +83,10 @@ whether an item is a folder. It leaves the files in place.
 
 On Wayland, **What am I doing?** can take a screenshot through the XDG
 Desktop Portal. This also applies when NeuroPet runs through XWayland.
-Install a screenshot-capable desktop portal, GTK 3, and Python's D-Bus and
-PyGObject bindings. In Settings, enable screenshots and configure a vision
-model in local Ollama. Review the image before sharing it with the model.
-The desktop portal may create a screenshot file.
+Install a screenshot-capable desktop portal and GTK 3. In Settings, enable
+screenshots and configure a vision model in local Ollama. Review the image
+before sharing it with the model. The desktop portal may create a screenshot
+file.
 
 #### GNOME Shell 50
 

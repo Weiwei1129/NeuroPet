@@ -2,6 +2,7 @@ package com.group_finity.mascot.wayland;
 
 import com.group_finity.mascot.generic.GenericNativeImage;
 import com.group_finity.mascot.Mascot;
+import com.group_finity.mascot.linux.LinuxHelper;
 import java.awt.Component;
 import java.awt.Point;
 import java.awt.Rectangle;
@@ -104,16 +105,7 @@ public final class WaylandDesktop {
         }
         CompletableFuture<Void> ready = new CompletableFuture<>();
         try {
-            String script;
-            try (java.io.InputStream in = WaylandDesktop.class.getResourceAsStream("/wayland_pet.py")) {
-                if (in == null) throw new IOException("Missing Wayland layer helper");
-                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                for (int n; (n = in.read(buffer)) != -1;) bytes.write(buffer, 0, n);
-                script = bytes.toString("UTF-8");
-            }
-            ProcessBuilder builder = new ProcessBuilder("python3", "-u", "-c", script)
-                    .redirectError(ProcessBuilder.Redirect.INHERIT);
+            ProcessBuilder builder = LinuxHelper.launch(WaylandOverlayHelper.class);
             builder.environment().put("GDK_BACKEND", "wayland");
             Process child = builder.start();
             try {
