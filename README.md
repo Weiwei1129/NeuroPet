@@ -69,12 +69,12 @@ experimental or unverified.
    The JetBrains Runtime must include WLToolkit. The launcher also looks
    for a `wayland-jre` directory in the extracted folder.
 
-Pets and captions use transparent layer-shell surfaces with an input
-region based on their visible pixels. The right-click menu uses the same
-layer-shell renderer and opens beside the pet. Props, cookies, toasts, and
-other desktop effects also use Layer Shell. Decorative animations such as
-hearts and fireworks let pointer input through. Settings and controls use
-native Wayland Swing windows. Open **NeuroPet controls** from the tray icon.
+Each pet, caption, menu, prop, and effect uses a Wayland subsurface under its
+monitor's transparent overlay. Movements are applied together per monitor.
+Moving a sprite reuses its pixel buffer and input region. The right-click
+menu opens beside the pet. Decorative animations such as hearts and fireworks
+let pointer input through. Settings and controls use native Wayland Swing
+windows. Open **NeuroPet controls** from the tray icon.
 The window manager's close button closes the controls while the pets keep
 running. Pointer tracking is limited to NeuroPet surfaces and active drags.
 Drag local files or folders from your file manager onto a pet to see its paper

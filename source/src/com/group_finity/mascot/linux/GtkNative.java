@@ -42,8 +42,8 @@ public final class GtkNative {
         void gtk_widget_show_all(Pointer widget);
         void gtk_widget_destroy(Pointer widget);
         int gtk_widget_get_mapped(Pointer widget);
-        void gtk_widget_queue_draw(Pointer widget);
-        void gtk_widget_queue_draw_area(Pointer widget, int x, int y, int w, int h);
+        void gtk_widget_register_window(Pointer widget, Pointer window);
+        void gtk_widget_unregister_window(Pointer widget, Pointer window);
         Pointer gtk_dialog_new();
         Pointer gtk_dialog_add_button(Pointer dialog, String label, int response);
         void gtk_dialog_set_default_response(Pointer dialog, int response);
@@ -79,16 +79,30 @@ public final class GtkNative {
         void gdk_monitor_get_geometry(Pointer monitor, Rect geometry);
         void gdk_monitor_get_workarea(Pointer monitor, Rect area);
         Pointer gdk_screen_get_rgba_visual(Pointer screen);
-        void gdk_window_input_shape_combine_region(Pointer window, Pointer region, int x, int y);
+        Pointer gdk_wayland_window_get_wl_surface(Pointer window);
+        void gdk_wayland_window_set_use_custom_surface(Pointer window);
+        Pointer gdk_wayland_display_get_wl_display(Pointer display);
+        Pointer gdk_wayland_display_get_wl_compositor(Pointer display);
+        Pointer gdk_window_new(Pointer parent, WindowAttr attributes, int mask);
+        void gdk_window_show(Pointer window);
+        void gdk_window_destroy(Pointer window);
+        void gdk_window_resize(Pointer window, int width, int height);
+        int gdk_window_get_scale_factor(Pointer window);
         Pointer gdk_atom_intern(String name, int onlyIfExists);
         int gdk_event_get_coords(Pointer event, DoubleByReference x, DoubleByReference y);
+        int gdk_event_get_root_coords(Pointer event, DoubleByReference x, DoubleByReference y);
         int gdk_event_get_event_type(Pointer event);
         int gdk_event_get_button(Pointer event, IntByReference button);
+        Pointer gdk_event_get_window(Pointer event);
+        Pointer gdk_event_get_device(Pointer event);
+        Pointer gdk_device_get_window_at_position_double(Pointer device, Pointer x, Pointer y);
         int gdk_event_get_keyval(Pointer event, IntByReference key);
         int gdk_event_get_scroll_direction(Pointer event, IntByReference direction);
         int gdk_event_get_scroll_deltas(Pointer event, DoubleByReference x, DoubleByReference y);
         Pointer gdk_drag_context_list_targets(Pointer context);
         int gdk_drag_context_get_actions(Pointer context);
+        Pointer gdk_drag_context_get_dest_window(Pointer context);
+        void gdk_window_register_dnd(Pointer window);
         void gdk_drag_status(Pointer context, int action, int time);
     }
 
@@ -106,7 +120,6 @@ public final class GtkNative {
     }
 
     public interface Event extends Callback { int invoke(Pointer widget, Pointer event, Pointer data); }
-    public interface Notification extends Callback { void invoke(Pointer widget, Pointer data); }
     public interface SignalObject extends Callback { void invoke(Pointer owner, Pointer value, Pointer data); }
 
     public static final class Signals {
@@ -131,6 +144,17 @@ public final class GtkNative {
         }
 
         public Rectangle awt() { return new Rectangle(x, y, width, height); }
+    }
+
+    @Structure.FieldOrder({"title", "eventMask", "x", "y", "width", "height", "windowClass",
+            "visual", "windowType", "cursor", "wmClassName", "wmClassClass", "overrideRedirect", "typeHint"})
+    public static class WindowAttr extends Structure {
+        public Pointer title;
+        public int eventMask, x, y, width, height, windowClass;
+        public Pointer visual;
+        public int windowType;
+        public Pointer cursor, wmClassName, wmClassClass;
+        public int overrideRedirect, typeHint;
     }
 
     public static boolean escape(Pointer event) {

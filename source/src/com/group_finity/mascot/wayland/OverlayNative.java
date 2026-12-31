@@ -1,7 +1,6 @@
 package com.group_finity.mascot.wayland;
 
 import com.group_finity.mascot.linux.GLib;
-import com.group_finity.mascot.linux.GtkNative;
 import com.sun.jna.Library;
 import com.sun.jna.Pointer;
 
@@ -37,16 +36,13 @@ final class OverlayNative {
         Pointer cairo_create(Pointer surface);
         void cairo_destroy(Pointer context);
         void cairo_set_operator(Pointer context, int operation);
-        void cairo_set_source_rgba(Pointer context, double r, double g, double b, double a);
         void cairo_set_source_surface(Pointer context, Pointer surface, double x, double y);
-        void cairo_save(Pointer context);
-        void cairo_restore(Pointer context);
         void cairo_translate(Pointer context, double x, double y);
         void cairo_scale(Pointer context, double x, double y);
         void cairo_paint(Pointer context);
         void cairo_paint_with_alpha(Pointer context, double opacity);
-        Pointer cairo_region_create();
-        int cairo_region_union_rectangle(Pointer region, GtkNative.Rect rectangle);
+        Pointer cairo_region_create_rectangles(Pointer rectangles, int count);
+        int cairo_region_equal(Pointer first, Pointer second);
         void cairo_region_destroy(Pointer region);
     }
 }

@@ -26,25 +26,29 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static com.group_finity.mascot.linux.GtkNative.GDK;
 import static com.group_finity.mascot.linux.GtkNative.GTK;
 import static com.group_finity.mascot.linux.GtkNative.OBJECT;
 
-/** GTK 3 process hosting NeuroPet's per-monitor, input-shaped overlays. */
+/** GTK 3 process hosting the per-monitor parents and input-shaped sprite subsurfaces. */
 public final class WaylandOverlayHelper implements AutoCloseable {
     private static final int MENU = 1, FILE_DROP = 2, CLICK_THROUGH = 4, DRAG_FILE = 8, BEHIND = 16;
     private static final int COPY = 2, BUTTON_PRESS = 4, BUTTON_RELEASE = 7;
     private static final int INPUT_EVENTS = (1 << 2) | (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13)
             | (1 << 21) | (1 << 23);
     private static final int MAX_DROP_BYTES = 1 << 20, MAX_FRAME_BYTES = 256 << 20;
+    private static final long FRAME_INTERVAL = TimeUnit.MILLISECONDS.toNanos(33);
     private static final String GNOME = "org.neuropet.GnomeOverlay", GNOME_PATH = "/org/neuropet/GnomeOverlay";
 
     private final GLib.Sources tasks = new GLib.Sources();
@@ -58,9 +62,13 @@ public final class WaylandOverlayHelper implements AutoCloseable {
     private final Map<Pointer, Overlay> overlays = new LinkedHashMap<>();
     private final Map<Integer, Integer> pressed = new LinkedHashMap<>();
     private final Map<Integer, Frame> pending = new LinkedHashMap<>();
+    private long nextFrameTime = System.nanoTime();
     private final SessionBus gnome;
+    private final WaylandSubsurfaces subsurfaces;
+    private Throwable renderingFailure;
     private GLib.Sources.Task monitorTimer;
     private int activeMenu;
+    private long nextRevision;
     private boolean closing;
 
     private WaylandOverlayHelper() {
@@ -78,6 +86,13 @@ public final class WaylandOverlayHelper implements AutoCloseable {
                 if (bus != null) bus.close();
                 throw new IllegalStateException("Enable the NeuroPet Overlay GNOME Shell extension, or use a compositor with zwlr_layer_shell_v1.", e);
             }
+        }
+        try {
+            subsurfaces = new WaylandSubsurfaces(GDK.gdk_wayland_display_get_wl_display(display),
+                    GDK.gdk_wayland_display_get_wl_compositor(display));
+        } catch (RuntimeException | LinkageError e) {
+            if (gnome != null) gnome.close();
+            throw e;
         }
     }
 
@@ -106,6 +121,9 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         reader.start();
         send(gnome == null ? "READY" : "READY GNOME");
         GTK.gtk_main();
+        if (renderingFailure != null)
+            throw new IllegalStateException("Could not present sprite subsurfaces: " + renderingFailure.getMessage(),
+                    renderingFailure);
     }
 
     private void readFrames() {
@@ -124,7 +142,12 @@ public final class WaylandOverlayHelper implements AutoCloseable {
                     }
                     boolean wake = pending.isEmpty();
                     pending.put(id, frame);
-                    if (wake) tasks.add(0, this::applyFrames);
+                    if (wake) {
+                        // Coalesce animation and effect updates before asking the compositor to repaint.
+                        long remaining = nextFrameTime - System.nanoTime();
+                        int delay = remaining <= 0 ? 0 : (int) (1 + TimeUnit.NANOSECONDS.toMillis(remaining - 1));
+                        tasks.add(delay, this::applyFrames);
+                    }
                 }
             }
         } catch (IOException e) {
@@ -175,6 +198,7 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         final int id;
         Rectangle bounds;
         int flags, width, height;
+        long revision;
         Memory bytes;
         Pointer surface;
         Drag drag;
@@ -190,6 +214,7 @@ public final class WaylandOverlayHelper implements AutoCloseable {
             close();
             width = frame.width;
             height = frame.height;
+            revision = ++nextRevision;
             bytes = new Memory(frame.pixels.length);
             bytes.write(0, frame.pixels, 0, frame.pixels.length);
             surface = cairo.cairo_image_surface_create_for_data(bytes, 0, width, height, width * 4);
@@ -217,6 +242,8 @@ public final class WaylandOverlayHelper implements AutoCloseable {
 
         boolean hit(Point p) {
             if (!visible() || !interactive() || !bounds.contains(p)) return false;
+            // The menu's input region includes its transparent padding.
+            if (id == activeMenu) return true;
             long x = (long)(p.x - bounds.x) * width / bounds.width;
             long y = (long)(p.y - bounds.y) * height / bounds.height;
             return (bytes.getInt(4 * (y * width + x)) >>> 24) != 0;
@@ -236,14 +263,12 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         synchronized (pending) {
             batch = new LinkedHashMap<>(pending);
             pending.clear();
+            nextFrameTime = System.nanoTime() + FRAME_INTERVAL;
         }
         for (Map.Entry<Integer, Frame> entry : batch.entrySet()) {
             int id = entry.getKey();
             Frame frame = entry.getValue();
             Sprite sprite = sprites.get(id);
-            Rectangle old = sprite == null ? null : sprite.bounds;
-            boolean changed = old != null && sprite.interactive();
-            Rectangle next = null;
             if (frame.r.width < 0) {
                 if (sprite != null) sprite.close();
                 sprites.remove(id);
@@ -251,13 +276,11 @@ public final class WaylandOverlayHelper implements AutoCloseable {
             } else {
                 sprite = sprites.computeIfAbsent(id, Sprite::new);
                 sprite.update(frame);
-                next = sprite.bounds;
-                changed |= next != null && sprite.interactive();
-                if ((frame.flags & MENU) != 0 && next != null) activeMenu = id;
+                if ((frame.flags & MENU) != 0 && sprite.bounds != null) activeMenu = id;
                 else if (activeMenu == id) activeMenu = 0;
             }
-            for (Overlay overlay : overlays.values()) overlay.refresh(old, next, changed);
         }
+        for (Overlay overlay : overlays.values()) overlay.presentSubsurfaces();
     }
 
     private List<Sprite> ordered() {
@@ -328,7 +351,7 @@ public final class WaylandOverlayHelper implements AutoCloseable {
             }
         }
         if (retry) scheduleMonitors(retries - 1);
-        for (Overlay overlay : overlays.values()) overlay.refresh(null, null, true);
+        for (Overlay overlay : overlays.values()) overlay.schedulePresent();
     }
 
     private Variant gnomeCall(String method, String parameters) {
@@ -367,6 +390,7 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         for (NativeLong handler : displayHandlers) OBJECT.g_signal_handler_disconnect(display, handler);
         displaySignals.clear();
         for (Overlay overlay : overlays.values()) overlay.close();
+        subsurfaces.close();
         for (Sprite sprite : sprites.values()) sprite.close();
         if (gnome != null) gnome.close();
     }
@@ -397,10 +421,18 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         final String token, title;
         final Map<Pointer, Integer> drops = new HashMap<>();
         final Map<Pointer, DragStart> exports = new HashMap<>();
+        final Map<Integer, SpriteSurface> children = new HashMap<>();
+        final Map<Pointer, SpriteSurface> eventWindows = new HashMap<>();
+        List<Integer> stacking = new ArrayList<>();
         NativeLong geometryChanged;
         Rectangle area, screen;
-        GLib.Sources.Task leaveTimer;
+        Pointer inputParent;
+        int[] inputRectangles = new int[256];
+        int inputLength;
+        boolean parentDrawn;
+        GLib.Sources.Task presentTask;
         DragStart dragStart;
+        Pointer dropContext, dropWindow;
         int hovered, dropHover;
         boolean keyboard;
         double scrollDelta;
@@ -441,7 +473,6 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         private void connect() {
             GTK.gtk_widget_add_events(window, INPUT_EVENTS);
             signals.connect(window, "draw", (GtkNative.Event) (widget, cr, data) -> draw(cr));
-            signals.connect(window, "realize", (GtkNative.Notification) (widget, data) -> refresh(null, null, true));
             signals.connect(window, "button-press-event", (GtkNative.Event) (widget, event, data) -> button(event, true));
             signals.connect(window, "button-release-event", (GtkNative.Event) (widget, event, data) -> button(event, false));
             signals.connect(window, "motion-notify-event", (GtkNative.Event) (widget, event, data) -> motion(event));
@@ -498,73 +529,232 @@ public final class WaylandOverlayHelper implements AutoCloseable {
             GTK.gtk_window_set_default_size(window, work.width, work.height);
             if (GTK.gtk_widget_get_mapped(window) != 0) {
                 GTK.gtk_window_resize(window, work.width, work.height);
-                refresh(null, null, true);
+                schedulePresent();
             }
         }
 
         private int draw(Pointer cr) {
-            cairo.cairo_set_operator(cr, 1); // SOURCE
-            cairo.cairo_set_source_rgba(cr, 0, 0, 0, 0);
+            cairo.cairo_set_operator(cr, 0); // CLEAR
             cairo.cairo_paint(cr);
-            cairo.cairo_set_operator(cr, 2); // OVER
-            Rectangle monitorBounds = geometry();
-            for (Sprite sprite : ordered()) {
-                if (!sprite.visible() || !sprite.bounds.intersects(monitorBounds)) continue;
-                Rectangle r = sprite.bounds;
-                cairo.cairo_save(cr);
-                cairo.cairo_translate(cr, r.x - monitorBounds.x, r.y - monitorBounds.y);
-                cairo.cairo_scale(cr, (double) r.width / sprite.width, (double) r.height / sprite.height);
-                cairo.cairo_set_source_surface(cr, sprite.surface, 0, 0);
-                cairo.cairo_paint_with_alpha(cr, (sprite.flags >>> 8) / 255.0);
-                cairo.cairo_restore(cr);
+            if (!parentDrawn) {
+                parentDrawn = true;
+                schedulePresent();
             }
             return 1;
         }
 
-        private void refresh(Rectangle before, Rectangle after, boolean changed) {
-            Pointer nativeWindow = GTK.gtk_widget_get_window(window);
-            if (nativeWindow == null) return;
-            Rectangle m = geometry();
-            boolean all = before == null && after == null;
-            if (!all && (before == null || !m.intersects(before)) && (after == null || !m.intersects(after))) return;
-            if (changed) refreshInput(nativeWindow, m);
-            if (all) GTK.gtk_widget_queue_draw(window);
-            else {
-                if (before != null) queue(before, m);
-                if (after != null) queue(after, m);
+        private void schedulePresent() {
+            if (presentTask != null) return;
+            presentTask = tasks.add(0, () -> {
+                presentTask = null;
+                presentSubsurfaces();
+            });
+        }
+
+        private void presentSubsurfaces() {
+            if (!parentDrawn || renderingFailure != null) return;
+            Pointer parentWindow = GTK.gtk_widget_get_window(window);
+            Rectangle monitorBounds = geometry();
+            Pointer parent = GDK.gdk_wayland_window_get_wl_surface(parentWindow);
+            if (parent == null) return;
+            int scale = Math.max(1, GDK.gdk_window_get_scale_factor(parentWindow));
+            try {
+                boolean changed = false;
+                List<Integer> order = new ArrayList<>();
+                for (Sprite sprite : ordered()) {
+                    if (!sprite.visible() || !sprite.bounds.intersects(monitorBounds)) continue;
+                    SpriteSurface child = children.get(sprite.id);
+                    Rectangle visible = sprite.bounds.intersection(monitorBounds);
+                    if (child == null) {
+                        child = new SpriteSurface(parentWindow, parent, visible.width, visible.height);
+                        children.put(sprite.id, child);
+                    }
+                    changed |= child.update(sprite, visible, monitorBounds, scale);
+                    order.add(sprite.id);
+                }
+                for (Iterator<Map.Entry<Integer, SpriteSurface>> it = children.entrySet().iterator(); it.hasNext();) {
+                    Map.Entry<Integer, SpriteSurface> entry = it.next();
+                    if (!order.contains(entry.getKey())) {
+                        entry.getValue().close();
+                        it.remove();
+                    }
+                }
+                if (!order.equals(stacking)) {
+                    Pointer previous = parent;
+                    for (int id : order) {
+                        SpriteSurface child = children.get(id);
+                        subsurfaces.place(child.role, previous);
+                        previous = child.surface;
+                    }
+                    stacking = order;
+                    changed = true;
+                }
+                if (!parent.equals(inputParent)) {
+                    subsurfaces.input(parent, inputRectangles, 0);
+                    inputParent = parent;
+                    changed = true;
+                }
+                updateKeyboard(children.containsKey(activeMenu));
+                if (changed) subsurfaces.commit(parent);
+            } catch (RuntimeException | LinkageError e) {
+                renderingFailure = e;
+                GTK.gtk_main_quit();
             }
         }
 
-        private void queue(Rectangle r, Rectangle m) {
-            GTK.gtk_widget_queue_draw_area(window, r.x - m.x, r.y - m.y, r.width, r.height);
-        }
+        private final class SpriteSurface implements AutoCloseable {
+            final Pointer nativeWindow, surface, role;
+            final List<WaylandSubsurfaces.Buffer> buffers = new ArrayList<>(3);
+            final Point position = new Point();
+            Rectangle crop;
+            Pointer region;
+            long revision;
+            int renderedScale, renderedOpacity, shapeFlags, spriteWidth, spriteHeight;
+            boolean positioned, waitingForBuffer;
 
-        private void refreshInput(Pointer nativeWindow, Rectangle m) {
-            Pointer region = cairo.cairo_region_create();
-            boolean menuHere = false;
-            try {
-                for (Sprite sprite : sprites.values()) {
-                    if (!sprite.visible() || !sprite.interactive() || !sprite.bounds.intersects(m)) continue;
-                    Rectangle r = sprite.bounds;
-                    int x = r.x - m.x, y = r.y - m.y;
-                    if (sprite.id == activeMenu) {
-                        menuHere = true;
-                        cairo.cairo_region_union_rectangle(region, new Rect(x, y, r.width, r.height));
-                    } else {
+            SpriteSurface(Pointer parentWindow, Pointer parent, int width, int height) {
+                GtkNative.WindowAttr attr = new GtkNative.WindowAttr();
+                attr.windowType = 6; // GDK_WINDOW_SUBSURFACE
+                attr.eventMask = INPUT_EVENTS;
+                attr.width = width;
+                attr.height = height;
+                attr.visual = GDK.gdk_screen_get_rgba_visual(GTK.gtk_widget_get_screen(window));
+                nativeWindow = GDK.gdk_window_new(parentWindow, attr, attr.visual == null ? 0 : 1 << 5);
+                if (nativeWindow == null) throw new IllegalStateException("could not create sprite GDK window");
+                GDK.gdk_wayland_window_set_use_custom_surface(nativeWindow);
+                surface = GDK.gdk_wayland_window_get_wl_surface(nativeWindow);
+                if (surface == null) {
+                    GDK.gdk_window_destroy(nativeWindow);
+                    throw new IllegalStateException("could not create sprite Wayland surface");
+                }
+                role = subsurfaces.child(surface, parent);
+                if (role == null) {
+                    GDK.gdk_window_destroy(nativeWindow);
+                    throw new IllegalStateException("could not create sprite subsurface");
+                }
+                GTK.gtk_widget_register_window(window, nativeWindow);
+                GDK.gdk_window_register_dnd(nativeWindow);
+                eventWindows.put(nativeWindow, this);
+                GDK.gdk_window_show(nativeWindow);
+            }
+
+            boolean update(Sprite sprite, Rectangle view, Rectangle monitorBounds, int scale) {
+                int x = view.x - monitorBounds.x, y = view.y - monitorBounds.y;
+                Rectangle nextCrop = new Rectangle(view.x - sprite.bounds.x, view.y - sprite.bounds.y,
+                        view.width, view.height);
+                int opacity = sprite.flags >>> 8;
+                int nextShape = (sprite.id == activeMenu ? MENU : 0) | (sprite.flags & CLICK_THROUGH);
+                boolean layoutChanged = !nextCrop.equals(crop)
+                        || renderedScale != scale || spriteWidth != sprite.bounds.width
+                        || spriteHeight != sprite.bounds.height;
+                boolean pixelsChanged = layoutChanged || revision != sprite.revision || renderedOpacity != opacity;
+                boolean inputChanged = layoutChanged || revision != sprite.revision || shapeFlags != nextShape;
+                if (pixelsChanged) {
+                    WaylandSubsurfaces.Buffer buffer = acquire(view.width * scale, view.height * scale);
+                    if (buffer == null) {
+                        waitingForBuffer = true;
+                        return false;
+                    }
+                    waitingForBuffer = false;
+                    paint(buffer, sprite, nextCrop, scale, opacity);
+                    subsurfaces.attach(surface, buffer, scale);
+                    if (crop == null || crop.width != view.width || crop.height != view.height)
+                        GDK.gdk_window_resize(nativeWindow, view.width, view.height);
+                }
+                boolean shapeChanged = inputChanged && updateShape(sprite, nextCrop, nextShape);
+                boolean moved = !positioned || x != position.x || y != position.y;
+                if (moved) {
+                    subsurfaces.move(role, x, y);
+                    position.setLocation(x, y);
+                    positioned = true;
+                }
+                if (pixelsChanged || shapeChanged) subsurfaces.commit(surface);
+                crop = nextCrop;
+                revision = sprite.revision;
+                renderedOpacity = opacity;
+                renderedScale = scale;
+                shapeFlags = nextShape;
+                spriteWidth = sprite.bounds.width;
+                spriteHeight = sprite.bounds.height;
+                return moved || pixelsChanged || shapeChanged;
+            }
+
+            private WaylandSubsurfaces.Buffer acquire(int width, int height) {
+                for (Iterator<WaylandSubsurfaces.Buffer> it = buffers.iterator(); it.hasNext();) {
+                    WaylandSubsurfaces.Buffer buffer = it.next();
+                    if (buffer.busy) continue;
+                    if (buffer.width == width && buffer.height == height) return buffer;
+                    buffer.close();
+                    it.remove();
+                }
+                if (buffers.size() >= 3) return null;
+                WaylandSubsurfaces.Buffer buffer = subsurfaces.buffer(width, height, () -> {
+                    if (waitingForBuffer) schedulePresent();
+                });
+                buffers.add(buffer);
+                return buffer;
+            }
+
+            private void paint(WaylandSubsurfaces.Buffer buffer, Sprite sprite, Rectangle clip, int scale, int alpha) {
+                Pointer image = cairo.cairo_image_surface_create_for_data(buffer.pixels, 0,
+                        buffer.width, buffer.height, buffer.width * 4);
+                Pointer cr = cairo.cairo_create(image);
+                try {
+                    if (cairo.cairo_surface_status(image) != 0)
+                        throw new IllegalStateException("could not paint shared sprite buffer");
+                    cairo.cairo_set_operator(cr, 0); // CLEAR
+                    cairo.cairo_paint(cr);
+                    cairo.cairo_set_operator(cr, 2); // OVER
+                    cairo.cairo_scale(cr, scale, scale);
+                    cairo.cairo_translate(cr, -clip.x, -clip.y);
+                    cairo.cairo_scale(cr, (double) sprite.bounds.width / sprite.width,
+                            (double) sprite.bounds.height / sprite.height);
+                    cairo.cairo_set_source_surface(cr, sprite.surface, 0, 0);
+                    cairo.cairo_paint_with_alpha(cr, alpha / 255.0);
+                } finally {
+                    cairo.cairo_destroy(cr);
+                    cairo.cairo_surface_destroy(image);
+                }
+            }
+
+            private boolean updateShape(Sprite sprite, Rectangle clip, int flags) {
+                inputLength = 0;
+                if ((flags & CLICK_THROUGH) == 0) {
+                    if ((flags & MENU) != 0) addInputRectangle(0, 0, clip.width, clip.height);
+                    else {
                         for (Rectangle run : sprite.mask) {
-                            int left = scale(run.x, r.width, sprite.width);
-                            int right = scale(run.x + run.width, r.width, sprite.width);
-                            int top = scale(run.y, r.height, sprite.height);
-                            int bottom = scale(run.y + 1, r.height, sprite.height);
-                            if (left < right && top < bottom)
-                                cairo.cairo_region_union_rectangle(region, new Rect(x + left, y + top, right - left, bottom - top));
+                            int left = Math.max(0, scale(run.x, sprite.bounds.width, sprite.width) - clip.x);
+                            int top = Math.max(0, scale(run.y, sprite.bounds.height, sprite.height) - clip.y);
+                            int right = Math.min(clip.width,
+                                    scale(run.x + run.width, sprite.bounds.width, sprite.width) - clip.x);
+                            int bottom = Math.min(clip.height,
+                                    scale(run.y + run.height, sprite.bounds.height, sprite.height) - clip.y);
+                            if (left < right && top < bottom) addInputRectangle(left, top, right - left, bottom - top);
                         }
                     }
                 }
-                GDK.gdk_window_input_shape_combine_region(nativeWindow, region, 0, 0);
-            } finally {
-                cairo.cairo_region_destroy(region);
+                Pointer next = createInputRegion();
+                if (region != null && cairo.cairo_region_equal(region, next) != 0) {
+                    cairo.cairo_region_destroy(next);
+                    return false;
+                }
+                subsurfaces.input(surface, inputRectangles, inputLength);
+                if (region != null) cairo.cairo_region_destroy(region);
+                region = next;
+                return true;
             }
+
+            @Override public void close() {
+                if (region != null) cairo.cairo_region_destroy(region);
+                eventWindows.remove(nativeWindow);
+                subsurfaces.destroyChild(role);
+                GTK.gtk_widget_unregister_window(window, nativeWindow);
+                GDK.gdk_window_destroy(nativeWindow);
+                for (WaylandSubsurfaces.Buffer buffer : buffers) buffer.close();
+            }
+        }
+
+        private void updateKeyboard(boolean menuHere) {
             if (menuHere != keyboard) {
                 keyboard = menuHere;
                 if (gnome == null) layer.gtk_layer_set_keyboard_mode(window, keyboard ? 1 : 0);
@@ -574,14 +764,45 @@ public final class WaylandOverlayHelper implements AutoCloseable {
             }
         }
 
+        private void addInputRectangle(int x, int y, int width, int height) {
+            if (inputLength == inputRectangles.length)
+                inputRectangles = Arrays.copyOf(inputRectangles, inputLength * 2);
+            inputRectangles[inputLength++] = x;
+            inputRectangles[inputLength++] = y;
+            inputRectangles[inputLength++] = width;
+            inputRectangles[inputLength++] = height;
+        }
+
+        private Pointer createInputRegion() {
+            try (Memory rectangles = inputLength == 0 ? null : new Memory((long) inputLength * Integer.BYTES)) {
+                if (rectangles != null) rectangles.write(0, inputRectangles, 0, inputLength);
+                return cairo.cairo_region_create_rectangles(rectangles, inputLength / 4);
+            }
+        }
+
         private int scale(int pixel, int size, int imageSize) {
             return (int)(((long) pixel * size + imageSize - 1) / imageSize);
         }
 
         private Point local(Pointer event) {
             DoubleByReference x = new DoubleByReference(), y = new DoubleByReference();
+            if (GDK.gdk_event_get_root_coords(event, x, y) != 0) {
+                Pointer device = GDK.gdk_event_get_device(event);
+                Pointer focused = device == null ? null : GDK.gdk_device_get_window_at_position_double(device, null, null);
+                return childOffset(focused == null ? GDK.gdk_event_get_window(event) : focused,
+                        (int)x.getValue(), (int)y.getValue());
+            }
             GDK.gdk_event_get_coords(event, x, y);
             return new Point((int)x.getValue(), (int)y.getValue());
+        }
+
+        private Point childOffset(Pointer eventWindow, int x, int y) {
+            SpriteSurface child = eventWindows.get(eventWindow);
+            if (child != null) {
+                x += child.position.x;
+                y += child.position.y;
+            }
+            return new Point(x, y);
         }
 
         private Point global(Point local) {
@@ -642,10 +863,6 @@ public final class WaylandOverlayHelper implements AutoCloseable {
                 event("DRAG", grab.getValue(), p, grab.getKey());
             } else {
                 int key = at(p);
-                if (key == activeMenu && leaveTimer != null) {
-                    leaveTimer.cancel();
-                    leaveTimer = null;
-                } else if (activeMenu != 0 && key != activeMenu) dismiss(p);
                 if (key != hovered) {
                     event("EXIT", hovered, p, 0);
                     event("ENTER", key, p, 0);
@@ -686,17 +903,7 @@ public final class WaylandOverlayHelper implements AutoCloseable {
             Point p = global(local(pointer));
             event("EXIT", hovered, p, 0);
             hovered = 0;
-            if (activeMenu != 0 && pressed.isEmpty()) dismiss(p);
             return 0;
-        }
-
-        private void dismiss(Point p) {
-            if (leaveTimer != null) return;
-            int menu = activeMenu;
-            leaveTimer = tasks.add(230, () -> {
-                leaveTimer = null;
-                if (activeMenu == menu) event("DISMISS", menu, p, 0);
-            });
         }
 
         private int scroll(Pointer pointer) {
@@ -727,7 +934,12 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         }
 
         private int dragMotion(Pointer context, int x, int y, int time) {
-            Point p = global(new Point(x, y));
+            Pointer destination = GDK.gdk_drag_context_get_dest_window(context);
+            if (destination != null) {
+                dropContext = context;
+                dropWindow = destination;
+            }
+            Point p = global(childOffset(destination, x, y));
             int key = dropAt(context, p);
             GDK.gdk_drag_status(context, key == 0 ? 0 : COPY, time);
             if (key != 0 && key != dropHover) event("DROP_ENTER", key, p, 0);
@@ -736,7 +948,11 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         }
 
         private int drop(Pointer context, int x, int y, int time) {
-            int key = dropAt(context, global(new Point(x, y)));
+            Pointer destination = GDK.gdk_drag_context_get_dest_window(context);
+            // Wayland can deliver leave immediately after drop, before GTK dispatches drop-start.
+            if (destination == null && context.equals(dropContext)) destination = dropWindow;
+            dropContext = dropWindow = null;
+            int key = dropAt(context, global(childOffset(destination, x, y)));
             if (key == 0) return 0;
             drops.put(context, key);
             GTK.gtk_drag_get_data(window, context, uriTarget, time);
@@ -770,7 +986,10 @@ public final class WaylandOverlayHelper implements AutoCloseable {
         }
 
         @Override public void close() {
-            if (leaveTimer != null) leaveTimer.cancel();
+            if (presentTask != null) presentTask.cancel();
+            for (SpriteSurface child : children.values()) child.close();
+            children.clear();
+            eventWindows.clear();
             if (geometryChanged != null) OBJECT.g_signal_handler_disconnect(monitor, geometryChanged);
             if (screen != null && !closing) {
                 try (Variant ignored = gnomeCall("Unregister", "(" + SessionBus.quote(title) + ",)")) {
