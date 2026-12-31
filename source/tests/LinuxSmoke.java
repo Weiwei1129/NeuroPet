@@ -134,13 +134,15 @@ public final class LinuxSmoke {
             AtomicBoolean done = new AtomicBoolean(false);
             Addon.MODEL.install(() -> done.set(true));
             check(done.get(), "Windows installer refused synchronously");
-            done.set(false);
-            Addon.EYE.install(() -> done.set(true));
-            check(done.get() && !Addon.EYE.installed(), "screen-capture add-on refused on Linux");
+            if (!Desktop.screenCaptureSupported()) {
+                done.set(false);
+                Addon.EYE.install(() -> done.set(true));
+                check(done.get() && !Addon.EYE.installed(), "screen-capture add-on refused without a desktop backend");
+                check(Desktop.screenshotBase64(256, null) == null, "screen capture must fail closed without a desktop backend");
+            }
             done.set(false);
             Updater.install(null, () -> done.set(true));
             check(done.get(), "Windows updater refused synchronously");
-            check(Desktop.screenshotBase64(256, null) == null, "screen capture must fail closed");
             System.out.println(args.length == 0 ? "Linux desktop smoke passed" : "Linux headless safety smoke passed");
             System.exit(0);
         } catch (Throwable t) {

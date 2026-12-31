@@ -1625,14 +1625,17 @@ public final class Brain {
         LiveVoice.can(set);                                            // gets it ready meanwhile, if it is not
         String line = null;
         String path = null;
-        blind = !NeuroCfg.on("ScreenLook") ? "off" : busy() ? "busy" : !Ollama.visionAvailable() ? "none" : "failed";
+        blind = !NeuroCfg.on("ScreenLook") ? "off" : busy() ? "busy"
+                : !Desktop.screenCaptureSupported() && Desktop.mockShot == null ? "capture"
+                : !Ollama.visionAvailable() ? "none" : "failed";
         if (!secret && blind.equals("failed")) {
+            if (!Desktop.WIN && answerBy > 0) answerBy = Math.max(answerBy, System.currentTimeMillis() + 135000);
             String img = Desktop.screenshotBase64(1280, talkWindow);
             if (img != null) {
                 if (answerBy > 0) answerBy = Math.max(answerBy, System.currentTimeMillis() + 90000);      // without a graphics card half a minute
                 line = Ask.eye(set, in.text, fg, titles, img);
                 if (line != null) { path = "vision"; if (!Online.titles()) Online.hide(line); }
-            }
+            } else blind = "capture";
         }
         if (line == null && llmAllowed() && Online.titles() && Ollama.available() && (fg != null || !titles.isEmpty())) {
             line = Ask.look(set, fg, titles);

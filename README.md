@@ -43,7 +43,7 @@ input-only shapes (so transparent pixels do not block clicks), and true
 per-monitor work areas rather than one virtual bounding rectangle. Java 8's
 alpha visual is restored after monitor changes. A compositing display with
 ARGB support is recommended. Windows-specific features
-(application/window awareness and manipulation, screen capture, system-audio
+(application/window awareness and manipulation, system-audio
 monitoring, Windows-bundled speech/AI installers, encrypted online API-key
 storage and automatic updates) are not supported by this port. The optional
 local model can be provided by a separately installed Ollama with the URL
@@ -76,6 +76,13 @@ The window manager's close button closes the controls while the pets keep
 running. Pointer tracking is limited to NeuroPet
 surfaces and active drags. File drops onto pets and positioning of secondary effects
 such as props and toasts have not been ported.
+
+On Wayland, **What am I doing?** can take a screenshot through the XDG
+Desktop Portal. This also applies when NeuroPet runs through XWayland.
+Install a screenshot-capable desktop portal, GTK 3, and Python's D-Bus and
+PyGObject bindings. In Settings, enable screenshots and configure a vision
+model in local Ollama. Review the image before sharing it with the model.
+The desktop portal may create a screenshot file.
 
 ### Updating a pet you already have
 
