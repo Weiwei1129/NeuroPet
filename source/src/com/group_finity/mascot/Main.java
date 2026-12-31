@@ -713,6 +713,7 @@ public class Main {
             linuxControls.setVisible(true);
             linuxControls.setExtendedState(JFrame.ICONIFIED);
         }
+        if (com.group_finity.mascot.generic.WaylandDesktop.registerGnomeControls(this::showLinuxControls)) return;
         com.group_finity.mascot.neuro.LinuxTray.start(command -> {
             switch (command) {
                 case "OPEN": showLinuxControls(); break;

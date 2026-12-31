@@ -52,6 +52,12 @@ public class GenericEnvironment extends Environment {
             Insets insets;
             try { insets = Toolkit.getDefaultToolkit().getScreenInsets(gc); }
             catch (RuntimeException e) { insets = new Insets(0, 0, 0, 0); }
+            Rectangle shellArea = WaylandDesktop.workArea(r);
+            if (shellArea != null) {
+                insets = new Insets(shellArea.y - r.y, shellArea.x - r.x,
+                        r.y + r.height - shellArea.y - shellArea.height,
+                        r.x + r.width - shellArea.x - shellArea.width);
+            }
             // WLToolkit can report the same make and model as the ID for different outputs.
             String key = displayKeys.computeIfAbsent(device, ignored -> Integer.toString(++nextDisplayKey));
             if (device == defaultDevice) newPrimary = key;

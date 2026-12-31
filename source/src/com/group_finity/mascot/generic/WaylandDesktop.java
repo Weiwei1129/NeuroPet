@@ -29,16 +29,32 @@ public final class WaylandDesktop {
     private static final AtomicInteger NEXT_ID = new AtomicInteger();
     private static final Map<Integer, WaylandWindow> WINDOWS = new ConcurrentHashMap<>();
     private static final Map<Integer, Frame> PENDING = new ConcurrentHashMap<>();
+    private static final Map<String, ScreenArea> WORK_AREAS = new ConcurrentHashMap<>();
     private static final Object WAKE = new Object();
     private static volatile Point pointer;
     private static volatile int buttons;
     private static volatile boolean running;
+    private static volatile boolean gnomeOverlay;
+    private static volatile Runnable gnomeControls;
 
     private WaylandDesktop() {}
 
     public static boolean enabled() { return Boolean.getBoolean("neuropet.wayland"); }
 
     public static Point pointer() { return pointer; }
+
+    public static boolean registerGnomeControls(Runnable open) {
+        if (!gnomeOverlay) return false;
+        gnomeControls = open;
+        return true;
+    }
+
+    public static Rectangle workArea(Rectangle monitor) {
+        for (ScreenArea area : WORK_AREAS.values()) {
+            if (area.monitor.equals(monitor)) return new Rectangle(area.work);
+        }
+        return null;
+    }
 
     public static boolean buttonDown(int button) { return (buttons & (1 << button)) != 0; }
 
@@ -124,8 +140,17 @@ public final class WaylandDesktop {
         try (BufferedReader input = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = input.readLine()) != null) {
-                if (line.equals("READY")) {
+                if (line.equals("READY") || line.equals("READY GNOME")) {
+                    gnomeOverlay = line.equals("READY GNOME");
                     ready.complete(null);
+                } else if (line.equals("CONTROLS") && gnomeOverlay) {
+                    Runnable open = gnomeControls;
+                    if (open != null) SwingUtilities.invokeLater(open);
+                } else if (line.startsWith("WORK_AREA ")) {
+                    String[] parts = line.split(" ");
+                    if (parts.length == 10) WORK_AREAS.put(parts[1], new ScreenArea(parts));
+                } else if (line.startsWith("WORK_AREA_REMOVED ")) {
+                    WORK_AREAS.remove(line.substring("WORK_AREA_REMOVED ".length()));
                 } else if (line.startsWith("INPUT ")) {
                     String[] parts = line.split(" ");
                     if (parts.length != 8) continue;
@@ -153,8 +178,24 @@ public final class WaylandDesktop {
             LOG.log(Level.WARNING, "Wayland input stopped", e);
         } finally {
             ready.completeExceptionally(new IOException("The Wayland layer helper exited"));
+            WORK_AREAS.clear();
             running = false;
             synchronized (WAKE) { WAKE.notify(); }
+        }
+    }
+
+    private static final class ScreenArea {
+        final Rectangle monitor;
+        final Rectangle work;
+
+        ScreenArea(String[] parts) {
+            monitor = rectangle(parts, 2);
+            work = rectangle(parts, 6);
+        }
+
+        private static Rectangle rectangle(String[] parts, int start) {
+            return new Rectangle(Integer.parseInt(parts[start]), Integer.parseInt(parts[start + 1]),
+                    Integer.parseInt(parts[start + 2]), Integer.parseInt(parts[start + 3]));
         }
     }
 

@@ -478,6 +478,8 @@ public final class Bubble {
         }
         if (best == null) best = ge.getDefaultScreenDevice().getDefaultConfiguration();
         Rectangle r = new Rectangle(best.getBounds());
+        Rectangle shellArea = com.group_finity.mascot.generic.WaylandDesktop.workArea(r);
+        if (shellArea != null) return shellArea;
         try {
             Insets in = Toolkit.getDefaultToolkit().getScreenInsets(best);
             r.x += in.left; r.y += in.top; r.width -= in.left + in.right; r.height -= in.top + in.bottom;

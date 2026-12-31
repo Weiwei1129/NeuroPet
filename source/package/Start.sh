@@ -3,6 +3,39 @@
 set -eu
 cd -- "$(dirname -- "$0")"
 
+if [ "${1:-}" = --install-gnome-extension ]; then
+    exec python3 - Neurolings.jar <<'PY'
+import os
+from pathlib import Path
+import sys
+import tempfile
+from zipfile import ZipFile
+
+uuid = "neuropet-overlay@neuro.pet"
+data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+extensions = data_home / "gnome-shell/extensions"
+target = extensions / uuid
+try:
+    with ZipFile(sys.argv[1]) as jar:
+        files = {name: jar.read("gnome-extension/" + name) for name in ("metadata.json", "extension.js")}
+    extensions.mkdir(parents=True, exist_ok=True)
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or not all(
+                (target / name).is_file() and (target / name).read_bytes() == data for name, data in files.items()):
+            sys.exit("An existing extension differs at " + str(target) + ". Remove it through GNOME Extensions before reinstalling.")
+    else:
+        with tempfile.TemporaryDirectory(dir=extensions) as staging:
+            extension = Path(staging) / uuid
+            extension.mkdir()
+            for name, data in files.items():
+                (extension / name).write_bytes(data)
+            extension.rename(target)
+except (OSError, KeyError, ValueError) as error:
+    sys.exit("Could not install the NeuroPet GNOME Shell extension: " + str(error))
+print("Installed NeuroPet Overlay. Start a new GNOME session, then enable " + uuid + ".")
+PY
+fi
+
 if [ ! -f Neurolings.jar ] || [ ! -d conf ] || [ ! -d img ] || [ ! -d lib ]; then
     echo "Copy Start.sh and the rebuilt Neurolings.jar into the extracted NeuroPet folder." >&2
     exit 1

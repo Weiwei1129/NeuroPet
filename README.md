@@ -55,13 +55,14 @@ experimental or unverified.
 
 ### Linux (experimental, native Wayland)
 
-1. Build and copy the JAR and `Start.sh` as above. Install Python 3,
-   PyGObject with Cairo, GTK 3 and GTK Layer Shell introspection. On Debian
-   and Ubuntu the relevant packages are `python3-gi-cairo`, `gir1.2-gtk-3.0`
-   and `gir1.2-gtklayershell-0.1`.
+1. Build and copy the JAR and `Start.sh` as above. Install Python 3, GTK 3
+   and PyGObject with Cairo. On Debian and Ubuntu, install
+   `python3-gi-cairo` and `gir1.2-gtk-3.0`. For compositors that support
+   Layer Shell, also install `gir1.2-gtklayershell-0.1`.
 2. Run `sh source/package/prepare-wayland.sh /path/to/NeuroPet` from the
    repository to install standalone Nashorn in the extracted folder.
-3. In a Wayland session with `zwlr_layer_shell_v1`, run:
+3. In a Wayland session with `zwlr_layer_shell_v1` or the GNOME extension
+   below, run:
    ```sh
    NEUROPET_WAYLAND_JAVA_HOME=/path/to/jbr sh /path/to/NeuroPet/Start.sh --wayland
    ```
@@ -86,6 +87,23 @@ Install a screenshot-capable desktop portal, GTK 3, and Python's D-Bus and
 PyGObject bindings. In Settings, enable screenshots and configure a vision
 model in local Ollama. Review the image before sharing it with the model.
 The desktop portal may create a screenshot file.
+
+#### GNOME Shell 50
+
+GNOME Shell uses the bundled **NeuroPet Overlay** extension to position
+NeuroPet's native Wayland windows within each monitor's work area. Install
+it from the extracted NeuroPet folder:
+
+```sh
+sh ./Start.sh --install-gnome-extension
+```
+
+Start a new GNOME session and enable **NeuroPet Overlay** in Extensions, or
+run `gnome-extensions enable neuropet-overlay@neuro.pet`. Then launch
+NeuroPet with `sh ./Start.sh --wayland`. Open **NeuroPet controls** from
+the NeuroPet menu in the top panel. If you disable and re-enable the
+extension, restart NeuroPet to reconnect its overlays. Standalone Mutter
+requires a different backend because it cannot load GNOME Shell extensions.
 
 ### Updating a pet you already have
 
