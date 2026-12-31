@@ -273,7 +273,9 @@ public final class WaylandRenderer implements Runnable {
         synchronized (pending) {
             if (!pending.isEmpty()) {
                 pendingWake = true;
-                pumpTask = tasks.add(0, this::framePump);
+                // More work arrived during draining: schedule the next pump after the
+                // normal frame interval instead of busy-spinning with delay 0.
+                pumpTask = tasks.add((int) TimeUnit.NANOSECONDS.toMillis(FRAME_INTERVAL), this::framePump);
             } else {
                 pumpTask = tasks.add(5, this::framePump);
             }
@@ -423,10 +425,28 @@ public final class WaylandRenderer implements Runnable {
             flags = frame.flags;
             drag = frame.drag;
             if (frame.image == null) return;
-            close();
             java.awt.image.BufferedImage original = frame.image.getManagedImage();
-            width = original.getWidth();
-            height = original.getHeight();
+            int newWidth = original.getWidth();
+            int newHeight = original.getHeight();
+            boolean dimsChanged = (newWidth != width || newHeight != height);
+            if (!dimsChanged && surface != null && bytes != null) {
+                // Same dimensions as before: reuse the existing Cairo surface and Memory.
+                // Only the pixel contents changed (e.g. mouth opening); the click-through
+                // mask is unaffected unless the silhouette changes.
+                revision = ++nextRevision;
+                int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, newWidth, newHeight, null);
+                ByteBuffer bb = ByteBuffer.allocate(pixels.length * 4).order(ByteOrder.nativeOrder());
+                bb.asIntBuffer().put(pixels);
+                byte[] data = bb.array();
+                bytes.write(0, data, 0, data.length);
+                width = newWidth;
+                height = newHeight;
+                return;
+            }
+            // Dimensions changed: reallocate and rebuild the click-through mask.
+            close();
+            width = newWidth;
+            height = newHeight;
             revision = ++nextRevision;
             int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, width, height, null);
             ByteBuffer bb = ByteBuffer.allocate(pixels.length * 4).order(ByteOrder.nativeOrder());
