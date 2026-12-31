@@ -4,6 +4,7 @@ import com.group_finity.mascot.generic.GenericNativeImage;
 import com.group_finity.mascot.Mascot;
 import com.group_finity.mascot.image.NativeImage;
 import com.group_finity.mascot.image.TranslucentWindow;
+import com.group_finity.mascot.linux.LinuxHelper;
 import com.group_finity.mascot.neuro.Drop;
 import java.awt.Component;
 import java.awt.Point;
@@ -22,7 +23,7 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
     private boolean clickThrough;
     private boolean behind;
     private int opacity = 255;
-    private WaylandDesktop.FileDrag fileDrag;
+    private LinuxHelper.FileDrag fileDrag;
     private java.util.function.Consumer<Boolean> dragState;
     private volatile Mascot dropTarget;
     private int buttons;
@@ -54,7 +55,7 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
         if (dropTarget != null && Drop.enabled()) flags |= FILE_DROP;
         if (clickThrough) flags |= CLICK_THROUGH;
         if (behind) flags |= BEHIND;
-        WaylandDesktop.FileDrag drag = visible ? fileDrag : null;
+        LinuxHelper.FileDrag drag = visible ? fileDrag : null;
         if (drag != null) flags |= DRAG_FILE;
         WaylandDesktop.update(id, visible ? getBounds() : new Rectangle(), visible ? image : null, flags | opacity << 8, drag);
     }
@@ -63,7 +64,7 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
 
     synchronized void setBehind() { behind = true; }
 
-    synchronized void setFileDrag(WaylandDesktop.FileDrag drag, java.util.function.Consumer<Boolean> state) {
+    synchronized void setFileDrag(LinuxHelper.FileDrag drag, java.util.function.Consumer<Boolean> state) {
         fileDrag = drag;
         dragState = state;
         updateImage();

@@ -38,6 +38,7 @@ public interface GLib extends Library {
     void g_variant_unref(Pointer variant);
     void g_error_free(Pointer error);
     void g_strfreev(Pointer strings);
+    int g_setenv(String variable, String value, int overwrite);
 
     static String text(Pointer pointer) {
         return pointer == null ? null : pointer.getString(0, "UTF-8");

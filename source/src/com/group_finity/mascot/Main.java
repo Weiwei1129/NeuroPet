@@ -112,7 +112,12 @@ public class Main {
     }
 
     public void run() {
-        com.group_finity.mascot.wayland.WaylandDesktop.start();
+        com.group_finity.mascot.wayland.WaylandDesktop.start()
+                .whenComplete((result, error) -> {
+                    if (error != null) {
+                        log.log(Level.WARNING, "Wayland renderer failed to start", error);
+                    }
+                });
         this.platform = System.getProperty("sun.arch.data.model").equals("64") ? Platform.x86_64 : Platform.x86;
         this.properties = new Properties();
         File settingsFile = new File("./conf/settings.properties");
@@ -962,6 +967,7 @@ public class Main {
     public void exit() {
         NeuroExtras.savePositions(this.getManager());
         com.group_finity.mascot.neuro.Brain.shutdown();
+        com.group_finity.mascot.wayland.WaylandDesktop.shutdown();
         this.getManager().disposeAll();
         this.getManager().stop();
         System.exit(0);

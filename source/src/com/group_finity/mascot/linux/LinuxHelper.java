@@ -1,5 +1,6 @@
 package com.group_finity.mascot.linux;
 
+import java.awt.Rectangle;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,5 +21,16 @@ public final class LinuxHelper {
     public static void send(String line) {
         System.out.println(line);
         System.out.flush();
+    }
+
+    /** Drag metadata carried with a sprite update. */
+    public static final class FileDrag {
+        public final Rectangle area;
+        public final String uri;
+
+        public FileDrag(Rectangle area, String uri) {
+            this.area = new Rectangle(area);
+            this.uri = uri;
+        }
     }
 }
