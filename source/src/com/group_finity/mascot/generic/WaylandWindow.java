@@ -14,11 +14,15 @@ import javax.swing.JComponent;
 
 /** Adapts the mascot engine's component geometry and mouse events to a layer sprite. */
 final class WaylandWindow extends JComponent implements TranslucentWindow {
-    private static final int MENU = 1, FILE_DROP = 2, CLICK_THROUGH = 4;
+    private static final int MENU = 1, FILE_DROP = 2, CLICK_THROUGH = 4, DRAG_FILE = 8, BEHIND = 16;
     private final int id = WaylandDesktop.add(this);
     private GenericNativeImage image;
     private volatile boolean disposed;
     private boolean clickThrough;
+    private boolean behind;
+    private int opacity = 255;
+    private WaylandDesktop.FileDrag fileDrag;
+    private java.util.function.Consumer<Boolean> dragState;
     private volatile Mascot dropTarget;
     private int buttons;
     private final WaylandPetMenu menu;
@@ -48,7 +52,20 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
         int flags = menu != null ? MENU : 0;
         if (dropTarget != null && Drop.enabled()) flags |= FILE_DROP;
         if (clickThrough) flags |= CLICK_THROUGH;
-        WaylandDesktop.update(id, visible ? getBounds() : new Rectangle(), visible ? image : null, flags);
+        if (behind) flags |= BEHIND;
+        WaylandDesktop.FileDrag drag = visible ? fileDrag : null;
+        if (drag != null) flags |= DRAG_FILE;
+        WaylandDesktop.update(id, visible ? getBounds() : new Rectangle(), visible ? image : null, flags | opacity << 8, drag);
+    }
+
+    synchronized void setOpacity(int opacity) { this.opacity = opacity; }
+
+    synchronized void setBehind() { behind = true; }
+
+    synchronized void setFileDrag(WaylandDesktop.FileDrag drag, java.util.function.Consumer<Boolean> state) {
+        fileDrag = drag;
+        dragState = state;
+        updateImage();
     }
 
     @Override public synchronized void setClickThrough() {
@@ -72,6 +89,10 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
     }
 
     void input(String type, int x, int y, int sx, int sy, int button) {
+        if (type.equals("FILE_DRAG_BEGIN") || type.equals("FILE_DRAG_END")) {
+            if (dragState != null) dragState.accept(type.equals("FILE_DRAG_BEGIN"));
+            return;
+        }
         if (!isShowing()) return;
         if (type.equals("DROP_ENTER")) {
             if (dropTarget != null) Drop.dragEntered(dropTarget);

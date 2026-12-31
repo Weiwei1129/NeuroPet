@@ -1,9 +1,6 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -13,7 +10,6 @@ import java.awt.RenderingHints;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,7 +23,7 @@ final class Hearts {
     private static final Logger log = Logger.getLogger(Hearts.class.getName());
     static final int W = 150, H = 120, LIFE = 30;                                                   // the window; how many steps a heart lives
     static final class Heart { double x, way, size, tilt; int age; }
-    private static final class Cloud { final List<Heart> hearts = new ArrayList<Heart>(); TranslucentWindow w; SmoothWindow s; Point at; double due = 0.6; int empty; }
+    private static final class Cloud { final List<Heart> hearts = new ArrayList<Heart>(); SpriteEffect effect; Point at; double due = 0.6; int empty; }
     private static final Map<Mascot, Cloud> clouds = new HashMap<Mascot, Cloud>();
     private static Thread thread;
     static volatile int seen;                                                                       // for the tests: hearts that are on the way
@@ -72,17 +68,14 @@ final class Hearts {
     }
 
     private static void show(Cloud c, Mascot m) {
-        if (c.w == null) { c.w = NativeFactory.getInstance().newTransparentWindow(); c.s = SmoothWindow.of(c.w); if (c.s != null) { c.s.ghost(); c.w.setAlwaysOnTop(true); } }
-        if (c.s == null) return;
+        if (c.effect == null) c.effect = new SpriteEffect(false);
+        if (!c.effect.available()) return;
         BufferedImage i = new BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB_PRE);
         paint(i, c.hearts, m.getImageSet());
-        int[] px = ((DataBufferInt) i.getRaster().getDataBuffer()).getData();
-        Rectangle at = new Rectangle(c.at.x - W / 2, c.at.y - H + 34, W, H);
-        c.s.present(px, W, H, at.x, at.y, 255);
-        if (!c.w.asComponent().isVisible()) { c.w.asComponent().setBounds(at); c.w.asComponent().setVisible(true); c.s.present(px, W, H, at.x, at.y, 255); }
+        c.effect.show(i, c.at.x - W / 2, c.at.y - H + 34);
     }
 
-    private static void close(Cloud c) { if (c.s != null) c.s.close(); if (c.w != null) try { c.w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
+    private static void close(Cloud c) { if (c.effect != null) try { c.effect.close(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
 
     /** In the way of the original pictures: one flat colour, a thin dark line, one light spot. */
     static void paint(BufferedImage i, List<Heart> hearts, String set) {

@@ -21,13 +21,16 @@ gi.require_foreign("cairo")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
 
 HEADER = struct.Struct("!8i")
-MENU, FILE_DROP, CLICK_THROUGH = 1, 2, 4
+DRAG_HEADER = struct.Struct("!5i")
+MENU, FILE_DROP, CLICK_THROUGH, DRAG_FILE, BEHIND = 1, 2, 4, 8, 16
 URI_LIST = Gdk.Atom.intern("text/uri-list", False)
 MAX_DROP_BYTES = 1024 * 1024
 sprites = {}
 overlays = []
 pressed = {}
 active_menu = None
+pending_frames = {}
+frame_lock = threading.Lock()
 
 
 def send(*parts):
@@ -35,7 +38,11 @@ def send(*parts):
 
 
 def ordered_sprites():
-    yield from ((key, sprite) for key, sprite in sprites.items() if key != active_menu)
+    for behind in (True, False):
+        for key in sorted(sprites):
+            sprite = sprites[key]
+            if key != active_menu and bool(sprite.flags & BEHIND) == behind:
+                yield key, sprite
     if active_menu in sprites:
         yield active_menu, sprites[active_menu]
 
@@ -46,6 +53,8 @@ class Sprite:
         self.rect = None
         self.mask = ()
         self.flags = 0
+        self.opacity = 1
+        self.drag = None
 
     def update(self, width, height, pixels):
         data = bytearray(pixels)
@@ -83,6 +92,8 @@ class Overlay:
         self.hover = None
         self.drop_hover = None
         self.pending_drops = {}
+        self.drag_start = None
+        self.file_drags = {}
         self.keyboard = False
         self.leave_timer = None
         self.scroll_delta = 0.0
@@ -117,6 +128,8 @@ class Overlay:
         self.window.connect("drag-leave", self.drag_leave)
         self.window.connect("drag-drop", self.drag_drop)
         self.window.connect("drag-data-received", self.drag_data)
+        self.window.connect("drag-data-get", self.drag_export)
+        self.window.connect("drag-end", self.drag_end)
         self.window.connect("realize", lambda *_: self.refresh())
         self.window.show_all()
 
@@ -127,18 +140,18 @@ class Overlay:
         context.set_operator(cairo.OPERATOR_OVER)
         monitor = self.monitor.get_geometry()
         for _, sprite in ordered_sprites():
-            if not sprite.rect or not sprite.surface:
+            if not sprite.rect or not sprite.surface or not sprite.opacity:
                 continue
             x, y, width, height = sprite.rect
             context.save()
             context.translate(x - monitor.x, y - monitor.y)
             context.scale(width / sprite.surface.get_width(), height / sprite.surface.get_height())
             context.set_source_surface(sprite.surface)
-            context.paint()
+            context.paint_with_alpha(sprite.opacity)
             context.restore()
         return True
 
-    def refresh(self, dirty=None):
+    def refresh(self, dirty=None, input_changed=True):
         native = self.window.get_window()
         if not native:
             return
@@ -148,9 +161,18 @@ class Overlay:
                 x < monitor.x + monitor.width and x + w > monitor.x
                 and y < monitor.y + monitor.height and y + h > monitor.y for x, y, w, h in dirty):
             return
+        if input_changed:
+            self.refresh_input(native, monitor, region)
+        if dirty is None:
+            self.window.queue_draw()
+        else:
+            for x, y, width, height in dirty:
+                self.window.queue_draw_area(x - monitor.x, y - monitor.y, width, height)
+
+    def refresh_input(self, native, monitor, region):
         menu_here = False
         for key, sprite in sprites.items():
-            if not sprite.rect or not sprite.surface or sprite.flags & CLICK_THROUGH:
+            if not sprite.rect or not sprite.surface or not sprite.opacity or sprite.flags & CLICK_THROUGH:
                 continue
             x, y, width, height = sprite.rect
             if x >= monitor.x + monitor.width or x + width <= monitor.x or y >= monitor.y + monitor.height or y + height <= monitor.y:
@@ -172,11 +194,6 @@ class Overlay:
             # Match a popup's keyboard grab only while the menu is visible.
             mode = GtkLayerShell.KeyboardMode.EXCLUSIVE if menu_here else GtkLayerShell.KeyboardMode.NONE
             GtkLayerShell.set_keyboard_mode(self.window, mode)
-        if dirty is None:
-            self.window.queue_draw()
-        else:
-            for x, y, width, height in dirty:
-                self.window.queue_draw_area(x - monitor.x, y - monitor.y, width, height)
 
     def point(self, event):
         monitor = self.monitor.get_geometry()
@@ -185,7 +202,7 @@ class Overlay:
     @staticmethod
     def at(x, y):
         return next((key for key, sprite in reversed(list(ordered_sprites()))
-                     if sprite.rect and sprite.surface and not sprite.flags & CLICK_THROUGH
+                     if sprite.rect and sprite.surface and sprite.opacity and not sprite.flags & CLICK_THROUGH
                      and sprite.input_at(x, y)), None)
 
     def drop_at(self, context, x, y):
@@ -235,11 +252,23 @@ class Overlay:
             send("DROP", key, payload)
         Gtk.drag_finish(context, bool(paths), False, time)
 
+    def drag_export(self, _window, context, data, _info, _time):
+        export = self.file_drags.get(context)
+        if export is not None:
+            data.set_uris([export[1]])
+
+    def drag_end(self, _window, context):
+        export = self.file_drags.pop(context, None)
+        if export is not None:
+            send("INPUT", export[0], "FILE_DRAG_END", 0, 0, 0, 0, 0)
+
     @staticmethod
     def event(kind, key, x, y, button=0):
         sprite = sprites.get(key)
         if sprite and sprite.rect:
             send("INPUT", key, kind, x - sprite.rect[0], y - sprite.rect[1], x, y, button)
+        elif kind in ("PRESS", "RELEASE", "DRAG"):
+            send("INPUT", 0, kind, 0, 0, x, y, button)
 
     def button(self, _window, event, down):
         if event.type not in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
@@ -252,14 +281,35 @@ class Overlay:
                 self.event("DISMISS", active_menu, x, y)
             if key is not None:
                 pressed[button] = key
-                self.event("PRESS", key, x, y, button)
+                sprite = sprites[key]
+                if button == 1 and sprite.drag:
+                    rx, ry, rw, rh, uri = sprite.drag
+                    lx, ly = x - sprite.rect[0] - rx, y - sprite.rect[1] - ry
+                    if 0 <= lx < rw and 0 <= ly < rh:
+                        self.drag_start = (key, uri, int(event.x), int(event.y))
+            self.event("PRESS", key, x, y, button)
         else:
+            if button == 1:
+                self.drag_start = None
             key = pressed.pop(button, None)
             self.event("RELEASE", key, x, y, button)
         return True
 
     def motion(self, _window, event):
         x, y = self.point(event)
+        if self.drag_start is not None:
+            key, uri, start_x, start_y = self.drag_start
+            if self.window.drag_check_threshold(start_x, start_y, int(event.x), int(event.y)):
+                self.drag_start = None
+                targets = Gtk.TargetList.new([Gtk.TargetEntry.new("text/uri-list", 0, 0)])
+                context = self.window.drag_begin_with_coordinates(targets, Gdk.DragAction.COPY, 1, event, -1, -1)
+                if context:
+                    self.file_drags[context] = (key, uri)
+                    Gtk.drag_set_icon_default(context)
+                    pressed.pop(1, None)
+                    self.event("RELEASE", key, x, y, 1)
+                    send("INPUT", key, "FILE_DRAG_BEGIN", 0, 0, 0, 0, 0)
+                    return True
         if pressed:
             button, key = next(iter(pressed.items()))
             self.event("DRAG", key, x, y, button)
@@ -323,29 +373,40 @@ class Overlay:
         return True
 
 
-def update(record, pixels):
+def update(record, pixels, drag):
     global active_menu
     key, x, y, width, height, flags, frame_width, frame_height = record
     previous = sprites.get(key)
     old = previous.rect if previous else None
+    old_flags = previous.flags if previous else CLICK_THROUGH
     new = None
     if width < 0:
         sprites.pop(key, None)
         if active_menu == key:
             active_menu = None
-        for button, target in list(pressed.items()):
-            if target == key:
-                del pressed[button]
     else:
         sprite = sprites.setdefault(key, Sprite())
         sprite.flags = flags
+        sprite.opacity = (flags >> 8) / 255
+        sprite.drag = drag
         new = sprite.rect = (x, y, width, height) if width and height else None
         if pixels:
             sprite.update(frame_width, frame_height, pixels)
         if flags & MENU and new:
             active_menu = key
+    input_changed = bool(old and not old_flags & CLICK_THROUGH or new and not flags & CLICK_THROUGH)
+    dirty = [area for area in (old, new) if area]
     for overlay in overlays:
-        overlay.refresh([area for area in (old, new) if area])
+        overlay.refresh(dirty, input_changed)
+    return False
+
+
+def apply_frames():
+    with frame_lock:
+        frames = list(pending_frames.values())
+        pending_frames.clear()
+    for frame in frames:
+        update(*frame)
     return False
 
 
@@ -361,7 +422,19 @@ def read_updates():
             pixels = stream.read(size)
             if len(pixels) != size:
                 break
-            GLib.idle_add(update, record, pixels)
+            drag = None
+            if record[5] & DRAG_FILE:
+                x, y, width, height, length = DRAG_HEADER.unpack(stream.read(DRAG_HEADER.size))
+                drag = (x, y, width, height, stream.read(length).decode("utf-8"))
+            with frame_lock:
+                empty = not pending_frames
+                previous = pending_frames.get(record[0])
+                if not pixels and previous and record[3] >= 0:
+                    record = (*record[:-2], *previous[0][-2:])
+                    pixels = previous[1]
+                pending_frames[record[0]] = (record, pixels, drag)
+            if empty:
+                GLib.idle_add(apply_frames)
     finally:
         GLib.idle_add(Gtk.main_quit)
 

@@ -1,9 +1,6 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
@@ -13,7 +10,6 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.LinkedHashMap;
@@ -172,19 +168,19 @@ final class NewYear {
     static volatile Object[] seen = null;
     private static synchronized void number(Big b) { big = b; if (b == null || painter != null && painter.isAlive()) return; painter = new Thread(NewYear::paint, "NeuroNumber"); painter.setDaemon(true); painter.start(); }
     private static void paint() {
-        TranslucentWindow w = null; SmoothWindow s = null;
+        SpriteEffect effect = null;
         try {
-            if (!Bubble.mockUnseen) { w = NativeFactory.getInstance().newTransparentWindow(); s = SmoothWindow.of(w); if (s != null) { s.ghost(); w.setAlwaysOnTop(true); } }
-            List<Mascot> g = girls(); Rectangle a = Cookie.area(g.isEmpty() ? null : g.get(0)); double k = Math.max(0.8, Math.min(2.2, a.height / 864.0)); int W = (int) (NW * k), H = (int) (NH * k); boolean first = true; Big b;
+            effect = new SpriteEffect(false);
+            List<Mascot> g = girls(); Rectangle a = Cookie.area(g.isEmpty() ? null : g.get(0)); double k = Math.max(0.8, Math.min(2.2, a.height / 864.0)); int W = (int) (NW * k), H = (int) (NH * k); Big b;
             while ((b = big) != null) {
-                long t = System.currentTimeMillis() - b.from; if (t > b.stays) { if (big == b) { if (s != null && !first) s.present(null, W, H, X(a, W), Y(a), 0); seen = null; } Thread.sleep(20); continue; }
+                long t = System.currentTimeMillis() - b.from; if (t > b.stays) { if (big == b) { effect.hide(); seen = null; } Thread.sleep(20); continue; }
                 BufferedImage i = new BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB_PRE); Graphics2D q = i.createGraphics(); q.scale(k, k); draw(q, b, t); q.dispose(); int X = X(a, W), Y = Y(a);
                 seen = new Object[]{i, X, Y};
-                if (s != null) { s.present(((DataBufferInt) i.getRaster().getDataBuffer()).getData(), W, H, X, Y, 255); if (first) { first = false; w.asComponent().setBounds(X + SmoothWindow.shift, Y, W, H); w.asComponent().setVisible(true); } }
+                effect.show(i, X, Y);
                 Thread.sleep(t < 260 || b.stays - t < 260 ? 16 : 60);
             }
         } catch (InterruptedException e) { } catch (Throwable t) { log.log(Level.FINE, "number", t); }
-        seen = null; if (s != null) s.close(); if (w != null) try { w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); }
+        seen = null; if (effect != null) try { effect.close(); } catch (Throwable t) { log.log(Level.FINE, "close", t); }
     }
     private static int X(Rectangle a, int W) { return Math.max(a.x, Math.min(a.x + a.width - W, middle - W / 2)); }
     private static int Y(Rectangle a) { return a.y + (int) (a.height * 0.30); }

@@ -7,6 +7,7 @@ import java.awt.Rectangle;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.function.Consumer;
 import javax.swing.SwingUtilities;
 
 /** Native layer surfaces live in a GTK Wayland helper. Swing windows use WLToolkit. */
@@ -29,6 +31,7 @@ public final class WaylandDesktop {
     private static final Map<Integer, Frame> PENDING = new ConcurrentHashMap<>();
     private static final Object WAKE = new Object();
     private static volatile Point pointer;
+    private static volatile int buttons;
     private static volatile boolean running;
 
     private WaylandDesktop() {}
@@ -36,6 +39,19 @@ public final class WaylandDesktop {
     public static boolean enabled() { return Boolean.getBoolean("neuropet.wayland"); }
 
     public static Point pointer() { return pointer; }
+
+    public static boolean buttonDown(int button) { return (buttons & (1 << button)) != 0; }
+
+    public static void setOpacity(Component component, int opacity) {
+        ((WaylandWindow) component).setOpacity(opacity);
+    }
+
+    public static void placeBehind(Component component) { ((WaylandWindow) component).setBehind(); }
+
+    public static void setFileDrag(Component component, File file, Rectangle area, Consumer<Boolean> state) {
+        FileDrag drag = file != null && !area.isEmpty() ? new FileDrag(area, file.toURI().toASCIIString()) : null;
+        ((WaylandWindow) component).setFileDrag(drag, state);
+    }
 
     public static boolean registerFileDrop(Component component, Mascot mascot) {
         if (!(component instanceof WaylandWindow)) return false;
@@ -53,15 +69,15 @@ public final class WaylandDesktop {
         return id;
     }
 
-    static void update(int id, Rectangle bounds, GenericNativeImage image, int flags) {
+    static void update(int id, Rectangle bounds, GenericNativeImage image, int flags, FileDrag drag) {
         if (!running) return;
-        PENDING.put(id, new Frame(bounds, image, flags));
+        PENDING.put(id, new Frame(bounds, image, flags, drag));
         synchronized (WAKE) { WAKE.notify(); }
     }
 
     static void remove(int id) {
         WINDOWS.remove(id);
-        update(id, new Rectangle(0, 0, -1, 0), null, 0);
+        update(id, new Rectangle(0, 0, -1, 0), null, 0, null);
     }
 
     public static void start() {
@@ -117,7 +133,10 @@ public final class WaylandDesktop {
                     int x = Integer.parseInt(parts[3]), y = Integer.parseInt(parts[4]);
                     int sx = Integer.parseInt(parts[5]), sy = Integer.parseInt(parts[6]);
                     int button = Integer.parseInt(parts[7]);
-                    if (!parts[2].equals("ESCAPE")) pointer = new Point(sx, sy);
+                    String type = parts[2];
+                    if (!type.equals("ESCAPE") && !type.startsWith("FILE_DRAG_")) pointer = new Point(sx, sy);
+                    if (type.equals("PRESS")) buttons |= 1 << button;
+                    if (type.equals("RELEASE")) buttons &= ~(1 << button);
                     WaylandWindow window = WINDOWS.get(id);
                     if (window != null) SwingUtilities.invokeLater(() -> window.input(parts[2], x, y, sx, sy, button));
                 } else if (line.startsWith("DROP ")) {
@@ -169,18 +188,40 @@ public final class WaylandDesktop {
         }
     }
 
+    static final class FileDrag {
+        final Rectangle area;
+        final String uri;
+
+        FileDrag(Rectangle area, String uri) {
+            this.area = new Rectangle(area);
+            this.uri = uri;
+        }
+
+        void write(DataOutputStream out) throws IOException {
+            byte[] bytes = uri.getBytes(StandardCharsets.UTF_8);
+            out.writeInt(area.x);
+            out.writeInt(area.y);
+            out.writeInt(area.width);
+            out.writeInt(area.height);
+            out.writeInt(bytes.length);
+            out.write(bytes);
+        }
+    }
+
     private static final class Frame {
         final Rectangle bounds;
         final GenericNativeImage image;
         final int flags;
+        final FileDrag drag;
 
-        Frame(Rectangle bounds, GenericNativeImage image, int flags) {
+        Frame(Rectangle bounds, GenericNativeImage image, int flags, FileDrag drag) {
             this.bounds = bounds;
             this.image = image;
             this.flags = flags;
+            this.drag = drag;
         }
 
-        boolean same(Frame next) { return image == next.image && bounds.equals(next.bounds) && flags == next.flags; }
+        boolean same(Frame next) { return image == next.image && bounds.equals(next.bounds) && flags == next.flags && drag == next.drag; }
 
         void write(DataOutputStream out, int id, Frame previous) throws IOException {
             out.writeInt(id);
@@ -191,16 +232,24 @@ public final class WaylandDesktop {
             out.writeInt(flags);
             if (image == null || previous != null && previous.image == image) {
                 out.writeLong(0);
-                return;
+            } else {
+                writeImage(out);
             }
+            if (drag != null) drag.write(out);
+        }
+
+        private void writeImage(DataOutputStream out) throws IOException {
             java.awt.image.BufferedImage original = image.getManagedImage();
             int width = original.getWidth(), height = original.getHeight();
-            java.awt.image.BufferedImage packed = new java.awt.image.BufferedImage(width, height,
-                    java.awt.image.BufferedImage.TYPE_INT_ARGB_PRE);
-            java.awt.Graphics2D graphics = packed.createGraphics();
-            try { graphics.drawImage(original, 0, 0, null); }
-            finally { graphics.dispose(); }
-            int[] pixels = ((java.awt.image.DataBufferInt) packed.getRaster().getDataBuffer()).getData();
+            if (original.getType() != java.awt.image.BufferedImage.TYPE_INT_ARGB_PRE) {
+                java.awt.image.BufferedImage packed = new java.awt.image.BufferedImage(width, height,
+                        java.awt.image.BufferedImage.TYPE_INT_ARGB_PRE);
+                java.awt.Graphics2D graphics = packed.createGraphics();
+                try { graphics.drawImage(original, 0, 0, null); }
+                finally { graphics.dispose(); }
+                original = packed;
+            }
+            int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, width, height, null);
             java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate(pixels.length * 4).order(java.nio.ByteOrder.nativeOrder());
             bytes.asIntBuffer().put(pixels);
             out.writeInt(width);

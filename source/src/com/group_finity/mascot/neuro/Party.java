@@ -24,7 +24,6 @@ import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.JComponent;
-import javax.swing.JWindow;
 import javax.swing.SwingUtilities;
 
 /**
@@ -147,7 +146,7 @@ final class Party {
 
     // ------------------------------------------------------------ how it looks
 
-    private static JWindow w; private static JComponent face;
+    private static EffectWindow w;
     /** For films: {picture, x, y}; null when there is no cake. */
     static Object[] shot() { if (up == 0) return null; double s = Songs.scaling(); int a = (int) Math.ceil(W * s), b = (int) Math.ceil(H * s); BufferedImage i = new BufferedImage(a, b, BufferedImage.TYPE_INT_ARGB_PRE); Graphics2D g = i.createGraphics(); g.scale(s, s); draw(g, System.currentTimeMillis()); g.dispose(); return new Object[]{i, px - a / 2, py - (int) (FLOOR * s)}; }
     /** Test hook: where the flame of a candle is on the screen. */
@@ -188,15 +187,24 @@ final class Party {
     private static void open() {
         SwingUtilities.invokeLater(() -> {
             try {
-                double s = Songs.scaling(); final Dimension d = new Dimension((int) Math.ceil(W * s), (int) Math.ceil(H * s)); final JWindow v = new JWindow(); v.setName("NeuroCake"); v.setFocusableWindowState(false); v.setAlwaysOnTop(true); v.setBackground(new Color(0, 0, 0, 0));
-                face = new JComponent() { private static final long serialVersionUID = 1L; @Override protected void paintComponent(Graphics g0) { Graphics2D g = (Graphics2D) g0.create(); g.scale(getWidth() / (double) W, getHeight() / (double) H); draw(g, System.currentTimeMillis()); g.dispose(); } };
+                double s = Songs.scaling();
+                Dimension d = new Dimension((int) Math.ceil(W * s), (int) Math.ceil(H * s));
+                JComponent face = new JComponent() { private static final long serialVersionUID = 1L; @Override protected void paintComponent(Graphics g0) { Graphics2D g = (Graphics2D) g0.create(); g.scale(getWidth() / (double) W, getHeight() / (double) H); draw(g, System.currentTimeMillis()); g.dispose(); } };
                 face.setPreferredSize(d); face.addMouseListener(new java.awt.event.MouseAdapter() { @Override public void mousePressed(java.awt.event.MouseEvent e) { press(e.getLocationOnScreen()); } });
-                v.setContentPane(face); v.pack(); v.setLocation(px - d.width / 2, py - (int) (FLOOR * s)); w = v; if (!Bubble.mockUnseen) v.setVisible(true);
-                final javax.swing.Timer[] k = {null}; k[0] = new javax.swing.Timer(40, e -> { if (w != v) { k[0].stop(); return; } face.setCursor(ready ? java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR) : null); if (v.isVisible()) face.repaint(); }); k[0].start();
+                EffectWindow v = new EffectWindow("NeuroCake", face, true);
+                v.setBounds(new Rectangle(px - d.width / 2, py - (int) (FLOOR * s), d.width, d.height));
+                w = v;
+                if (!Bubble.mockUnseen) v.setVisible(true);
+                javax.swing.Timer timer = new javax.swing.Timer(40, e -> {
+                    if (w != v) { ((javax.swing.Timer) e.getSource()).stop(); return; }
+                    face.setCursor(ready ? java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR) : null);
+                    if (v.isVisible()) v.redraw();
+                });
+                timer.start();
             } catch (Throwable t) { log.log(Level.WARNING, "cake", t); }
         });
     }
-    private static void close() { SwingUtilities.invokeLater(() -> { JWindow v = w; w = null; if (v != null) { v.setVisible(false); v.dispose(); } }); }
+    private static void close() { SwingUtilities.invokeLater(() -> { EffectWindow v = w; w = null; if (v != null) { v.setVisible(false); v.dispose(); } }); }
 
     // ------------------------------------------------------------ by word
 

@@ -1,9 +1,6 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -11,7 +8,6 @@ import java.awt.Point;
 import java.awt.RenderingHints;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
@@ -87,21 +83,21 @@ final class Bed {
         final Mascot m;
         Zzz(Mascot m) { super("NeuroZzz"); setDaemon(true); this.m = m; }
         @Override public void run() {
-            TranslucentWindow w = null; SmoothWindow s = null;
+            SpriteEffect effect = null;
             try {
                 Thread.sleep(900);
-                if (!Bubble.mockUnseen) { w = NativeFactory.getInstance().newTransparentWindow(); s = SmoothWindow.of(w); if (s != null) { s.ghost(); w.setAlwaysOnTop(true); } }
-                double k = Math.max(0.5, Songs.scaling()); int W = (int) (54 * k), H = (int) (64 * k); long t0 = System.currentTimeMillis(); boolean first = true;
+                effect = new SpriteEffect(false);
+                double k = Math.max(0.5, Songs.scaling()); int W = (int) (54 * k), H = (int) (64 * k); long t0 = System.currentTimeMillis();
                 while (!Brain.left(m) && Brain.behaviorName(m).equals("Doze")) {
                     double t = (System.currentTimeMillis() - t0) / 1000.0;
                     BufferedImage i = new BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB_PRE); Graphics2D g = i.createGraphics(); g.scale(k, k); paint(g, t, m.isLookRight()); g.dispose();
                     Point a = m.getAnchor(); int X = a.x + (int) ((m.isLookRight() ? 4 : -58) * k), Y = a.y - (int) (108 * k);
                     seen.put(m, new Object[]{i, X, Y});
-                    if (s != null) { s.present(((DataBufferInt) i.getRaster().getDataBuffer()).getData(), W, H, X, Y, 255); if (first) { first = false; w.asComponent().setBounds(X + SmoothWindow.shift, Y, W, H); w.asComponent().setVisible(true); } }
+                    effect.show(i, X, Y);
                     Thread.sleep(40);
                 }
             } catch (InterruptedException e) { } catch (Throwable t) { log.log(Level.FINE, "zzz", t); }
-            seen.remove(m); if (s != null) s.close(); if (w != null) try { w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); }
+            seen.remove(m); if (effect != null) try { effect.close(); } catch (Throwable t) { log.log(Level.FINE, "close", t); }
         }
     }
     /** Three of them, one after the other, growing on their way up. 54 x 64. */

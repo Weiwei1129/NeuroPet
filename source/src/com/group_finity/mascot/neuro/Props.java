@@ -21,7 +21,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
 import javax.swing.JComponent;
-import javax.swing.JWindow;
 import javax.swing.SwingUtilities;
 
 /**
@@ -46,7 +45,7 @@ public final class Props {
         boolean held, lies, sipped, refused, noticed;
         long since = System.currentTimeMillis(), claimed, near, girl, ends;
         Mascot owner, comes, wanted;
-        JWindow w; Face face; int drawn = -1;
+        EffectWindow w; int drawn = -1;
         Thing(String kind) { this.kind = kind; }
     }
     private static final List<Thing> all = new ArrayList<Thing>();         // lock: all
@@ -84,7 +83,10 @@ public final class Props {
                 long now = System.currentTimeMillis(); List<Thing> l;
                 synchronized (all) { if (all.isEmpty() && tipsy.isEmpty()) { thread = null; break; } l = new ArrayList<Thing>(all); }
                 Rectangle a = Cookie.area(null); boolean busy = false;
-                for (Thing p : l) try { busy |= move(p, a, now); show(p); } catch (Throwable t) { log.log(Level.FINE, "prop", t); }
+                for (Thing p : l) try {
+                    busy |= move(p, Cookie.areaAt(p.x, p.y - high(p) * Songs.scaling() / 2, a), now);
+                    show(p);
+                } catch (Throwable t) { log.log(Level.FINE, "prop", t); }
                 if (now - think > 200) { think = now; try { think(l, now); } catch (Throwable t) { log.log(Level.FINE, "prop", t); } }
                 Replay.things(l);
                 Thread.sleep(busy ? 25 : 70);
@@ -336,13 +338,23 @@ public final class Props {
             synchronized (all) { if (!all.contains(p)) return; }
             double h = high(p) * Songs.scaling(); int s = (int) Math.ceil((p.kind.equals(RAM) ? 49 : p.kind.equals(CORK) ? 17 : 58) * Songs.scaling()) + 2;
             if (p.w == null) {
-                JWindow w = new JWindow(); w.setName("NeuroProp"); w.setFocusableWindowState(false); w.setAlwaysOnTop(true); w.setBackground(new Color(0, 0, 0, 0));
-                p.face = new Face(p); p.face.setPreferredSize(new Dimension(s, s)); w.setContentPane(p.face); w.pack();
-                if (!p.kind.equals(CORK)) { p.face.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)); p.face.addMouseListener(new java.awt.event.MouseAdapter() { @Override public void mousePressed(java.awt.event.MouseEvent e) { if (SwingUtilities.isLeftMouseButton(e)) grab(p); } }); }
-                p.w = w;
+                Face face = new Face(p);
+                face.setPreferredSize(new Dimension(s, s));
+                boolean interactive = !p.kind.equals(CORK);
+                if (interactive) {
+                    face.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+                    face.addMouseListener(new java.awt.event.MouseAdapter() {
+                        @Override public void mousePressed(java.awt.event.MouseEvent e) {
+                            if (SwingUtilities.isLeftMouseButton(e)) grab(p);
+                        }
+                    });
+                }
+                p.w = new EffectWindow("NeuroProp", face, interactive);
             }
-            int look = java.util.Objects.hash(p.state, (int) Math.round(p.angle), (int) (p.alpha * 40)); if (look != p.drawn) { p.drawn = look; p.face.repaint(); }
-            Point at = new Point((int) Math.round(p.x - s / 2.0), (int) Math.round(p.y - h / 2 - s / 2.0)); if (!p.w.getLocation().equals(at)) p.w.setLocation(at);
+            int x = (int) Math.round(p.x - s / 2.0), y = (int) Math.round(p.y - h / 2 - s / 2.0);
+            p.w.setBounds(new Rectangle(x, y, s, s));
+            int look = java.util.Objects.hash(p.state, (int) Math.round(p.angle), (int) (p.alpha * 40));
+            if (look != p.drawn) { p.drawn = look; p.w.redraw(); }
             if (p.w.isVisible() != seen(p) && !Bubble.mockUnseen) p.w.setVisible(seen(p));
         });
     }
