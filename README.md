@@ -73,9 +73,10 @@ region based on their visible pixels. The right-click menu uses the same
 layer-shell renderer and opens beside the pet. Settings and controls use
 native Wayland Swing windows. Open **NeuroPet controls** from the tray icon.
 The window manager's close button closes the controls while the pets keep
-running. Pointer tracking is limited to NeuroPet
-surfaces and active drags. File drops onto pets and positioning of secondary effects
-such as props and toasts have not been ported.
+running. Pointer tracking is limited to NeuroPet surfaces and active drags.
+Drag local files or folders from your file manager onto a pet to see its paper
+animation and hear or read its reaction. NeuroPet uses the filenames and checks
+whether an item is a folder. It leaves the files in place.
 
 On Wayland, **What am I doing?** can take a screenshot through the XDG
 Desktop Portal. This also applies when NeuroPet runs through XWayland.

@@ -1,5 +1,6 @@
 """Host pet sprites in input-shaped zwlr_layer_shell_v1 surfaces."""
 
+import base64
 import struct
 import sys
 import threading
@@ -20,6 +21,9 @@ gi.require_foreign("cairo")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
 
 HEADER = struct.Struct("!8i")
+MENU, FILE_DROP, CLICK_THROUGH = 1, 2, 4
+URI_LIST = Gdk.Atom.intern("text/uri-list", False)
+MAX_DROP_BYTES = 1024 * 1024
 sprites = {}
 overlays = []
 pressed = {}
@@ -41,11 +45,14 @@ class Sprite:
         self.surface = None
         self.rect = None
         self.mask = ()
+        self.flags = 0
 
     def update(self, width, height, pixels):
         data = bytearray(pixels)
         self.surface = cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32, width, height)
         alpha = 3 if sys.byteorder == "little" else 0
+        if self.flags & CLICK_THROUGH:
+            return
         rows = []
         for y in range(height):
             row = data[y * width * 4 + alpha:(y + 1) * width * 4:4]
@@ -74,6 +81,8 @@ class Overlay:
     def __init__(self, monitor):
         self.monitor = monitor
         self.hover = None
+        self.drop_hover = None
+        self.pending_drops = {}
         self.keyboard = False
         self.leave_timer = None
         self.scroll_delta = 0.0
@@ -102,6 +111,12 @@ class Overlay:
         self.window.connect("leave-notify-event", self.leave)
         self.window.connect("scroll-event", self.scroll)
         self.window.connect("key-press-event", self.key)
+        self.window.drag_dest_set(Gtk.DestDefaults(0),
+                                  [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY)
+        self.window.connect("drag-motion", self.drag_motion)
+        self.window.connect("drag-leave", self.drag_leave)
+        self.window.connect("drag-drop", self.drag_drop)
+        self.window.connect("drag-data-received", self.drag_data)
         self.window.connect("realize", lambda *_: self.refresh())
         self.window.show_all()
 
@@ -135,7 +150,7 @@ class Overlay:
             return
         menu_here = False
         for key, sprite in sprites.items():
-            if not sprite.rect or not sprite.surface:
+            if not sprite.rect or not sprite.surface or sprite.flags & CLICK_THROUGH:
                 continue
             x, y, width, height = sprite.rect
             if x >= monitor.x + monitor.width or x + width <= monitor.x or y >= monitor.y + monitor.height or y + height <= monitor.y:
@@ -170,7 +185,55 @@ class Overlay:
     @staticmethod
     def at(x, y):
         return next((key for key, sprite in reversed(list(ordered_sprites()))
-                     if sprite.rect and sprite.surface and sprite.input_at(x, y)), None)
+                     if sprite.rect and sprite.surface and not sprite.flags & CLICK_THROUGH
+                     and sprite.input_at(x, y)), None)
+
+    def drop_at(self, context, x, y):
+        if URI_LIST not in context.list_targets() or not context.get_actions() & Gdk.DragAction.COPY:
+            return None
+        monitor = self.monitor.get_geometry()
+        key = self.at(monitor.x + x, monitor.y + y)
+        if key is not None and sprites[key].flags & FILE_DROP:
+            return key
+        return None
+
+    def drag_motion(self, _window, context, x, y, time):
+        key = self.drop_at(context, x, y)
+        action = Gdk.DragAction.COPY if key is not None else Gdk.DragAction(0)
+        Gdk.drag_status(context, action, time)
+        if key is not None and key != self.drop_hover:
+            monitor = self.monitor.get_geometry()
+            self.event("DROP_ENTER", key, monitor.x + x, monitor.y + y)
+        self.drop_hover = key
+        return True
+
+    def drag_leave(self, _window, _context, _time):
+        self.drop_hover = None
+
+    def drag_drop(self, window, context, x, y, time):
+        key = self.drop_at(context, x, y)
+        if key is None:
+            return False
+        self.pending_drops[context] = key
+        window.drag_get_data(context, URI_LIST, time)
+        return True
+
+    def drag_data(self, _window, context, _x, _y, data, _info, time):
+        key = self.pending_drops.pop(context, None)
+        sprite = sprites.get(key)
+        paths = []
+        if sprite and sprite.rect and sprite.flags & FILE_DROP and 0 < data.get_length() <= MAX_DROP_BYTES:
+            for uri in data.get_uris() or ():
+                try:
+                    path, hostname = GLib.filename_from_uri(uri)
+                    if hostname in (None, "", "localhost") and path.startswith("/") and "\x00" not in path:
+                        paths.append(path)
+                except (GLib.Error, UnicodeError):
+                    continue
+        if paths:
+            payload = base64.b64encode("\x00".join(paths).encode("utf-8")).decode("ascii")
+            send("DROP", key, payload)
+        Gtk.drag_finish(context, bool(paths), False, time)
 
     @staticmethod
     def event(kind, key, x, y, button=0):
@@ -262,8 +325,9 @@ class Overlay:
 
 def update(record, pixels):
     global active_menu
-    key, x, y, width, height, menu, frame_width, frame_height = record
-    old = sprites[key].rect if key in sprites else None
+    key, x, y, width, height, flags, frame_width, frame_height = record
+    previous = sprites.get(key)
+    old = previous.rect if previous else None
     new = None
     if width < 0:
         sprites.pop(key, None)
@@ -274,10 +338,11 @@ def update(record, pixels):
                 del pressed[button]
     else:
         sprite = sprites.setdefault(key, Sprite())
+        sprite.flags = flags
         new = sprite.rect = (x, y, width, height) if width and height else None
         if pixels:
             sprite.update(frame_width, frame_height, pixels)
-        if menu and new:
+        if flags & MENU and new:
             active_menu = key
     for overlay in overlays:
         overlay.refresh([area for area in (old, new) if area])

@@ -1,5 +1,7 @@
 package com.group_finity.mascot.generic;
 
+import com.group_finity.mascot.Mascot;
+import java.awt.Component;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.io.BufferedOutputStream;
@@ -9,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,21 +37,31 @@ public final class WaylandDesktop {
 
     public static Point pointer() { return pointer; }
 
+    public static boolean registerFileDrop(Component component, Mascot mascot) {
+        if (!(component instanceof WaylandWindow)) return false;
+        ((WaylandWindow) component).setDropTargetMascot(mascot);
+        return true;
+    }
+
+    public static void refreshFileDropTargets() {
+        for (WaylandWindow window : WINDOWS.values()) window.refreshFileDrop();
+    }
+
     static int add(WaylandWindow window) {
         int id = NEXT_ID.incrementAndGet();
         WINDOWS.put(id, window);
         return id;
     }
 
-    static void update(int id, Rectangle bounds, GenericNativeImage image, boolean menu) {
+    static void update(int id, Rectangle bounds, GenericNativeImage image, int flags) {
         if (!running) return;
-        PENDING.put(id, new Frame(bounds, image, menu));
+        PENDING.put(id, new Frame(bounds, image, flags));
         synchronized (WAKE) { WAKE.notify(); }
     }
 
     static void remove(int id) {
         WINDOWS.remove(id);
-        update(id, new Rectangle(0, 0, -1, 0), null, false);
+        update(id, new Rectangle(0, 0, -1, 0), null, 0);
     }
 
     public static void start() {
@@ -107,6 +120,14 @@ public final class WaylandDesktop {
                     if (!parts[2].equals("ESCAPE")) pointer = new Point(sx, sy);
                     WaylandWindow window = WINDOWS.get(id);
                     if (window != null) SwingUtilities.invokeLater(() -> window.input(parts[2], x, y, sx, sy, button));
+                } else if (line.startsWith("DROP ")) {
+                    String[] parts = line.split(" ", 3);
+                    if (parts.length != 3) continue;
+                    WaylandWindow window = WINDOWS.get(Integer.parseInt(parts[1]));
+                    if (window != null) {
+                        String paths = new String(Base64.getDecoder().decode(parts[2]), StandardCharsets.UTF_8);
+                        SwingUtilities.invokeLater(() -> window.filesDropped(paths));
+                    }
                 }
             }
         } catch (IOException | RuntimeException e) {
@@ -151,15 +172,15 @@ public final class WaylandDesktop {
     private static final class Frame {
         final Rectangle bounds;
         final GenericNativeImage image;
-        final boolean menu;
+        final int flags;
 
-        Frame(Rectangle bounds, GenericNativeImage image, boolean menu) {
+        Frame(Rectangle bounds, GenericNativeImage image, int flags) {
             this.bounds = bounds;
             this.image = image;
-            this.menu = menu;
+            this.flags = flags;
         }
 
-        boolean same(Frame next) { return image == next.image && bounds.equals(next.bounds); }
+        boolean same(Frame next) { return image == next.image && bounds.equals(next.bounds) && flags == next.flags; }
 
         void write(DataOutputStream out, int id, Frame previous) throws IOException {
             out.writeInt(id);
@@ -167,7 +188,7 @@ public final class WaylandDesktop {
             out.writeInt(bounds.y);
             out.writeInt(bounds.width);
             out.writeInt(bounds.height);
-            out.writeInt(menu ? 1 : 0);
+            out.writeInt(flags);
             if (image == null || previous != null && previous.image == image) {
                 out.writeLong(0);
                 return;

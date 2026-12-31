@@ -185,6 +185,7 @@ final class NeuroSettings {
 
     void save() {
         boolean images = false, engine = false;
+        boolean fileDrop = Drop.enabled();
         String before = spoken();
         for (Map.Entry<String, Supplier<String>> e : values.entrySet()) {
             String k = e.getKey(), v = e.getValue().get();
@@ -195,6 +196,7 @@ final class NeuroSettings {
             NeuroCfg.set(k, v);
         }
         NeuroCfg.set("LanguageChosen", "true");
+        if (fileDrop != Drop.enabled()) com.group_finity.mascot.generic.WaylandDesktop.refreshFileDropTargets();
         for (Runnable r : onSave) r.run();
         NeuroCfg.store();
         if (engine) {

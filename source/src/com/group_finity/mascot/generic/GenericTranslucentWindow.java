@@ -30,6 +30,7 @@ class GenericTranslucentWindow extends JWindow implements TranslucentWindow {
     private float alpha = 1.0f;
     private BufferedImage shapedFrame;
     private long shapedWindow;
+    private boolean clickThrough;
     private final AtomicBoolean frameQueued = new AtomicBoolean();
 
     public GenericTranslucentWindow() {
@@ -84,6 +85,13 @@ class GenericTranslucentWindow extends JWindow implements TranslucentWindow {
         this.image = (GenericNativeImage) image;
     }
 
+    @Override public void setClickThrough() {
+        clickThrough = true;
+        setFocusableWindowState(false);
+        shapedWindow = 0;
+        updateImage();
+    }
+
     // Only change the input region, not the bounding/visible shape. Altering the
     // visible region 25 times per second makes KWin/XWayland flash.
     private interface ShapeInput extends Library {
@@ -125,7 +133,7 @@ class GenericTranslucentWindow extends JWindow implements TranslucentWindow {
                     width <= 0 || height <= 0) return;
             List<Rectangle> runs = new ArrayList<>();
             // Use the same scaled coordinate system as the actual painted window.
-            for (int y = 0; y < height; y++) {
+            for (int y = 0; image != null && y < height; y++) {
                 int row = y * image.getHeight() / height;
                 int x = 0;
                 while (x < width) {
@@ -165,7 +173,7 @@ class GenericTranslucentWindow extends JWindow implements TranslucentWindow {
                 // new ID only after the graphics configuration is corrected.
                 long window = Native.getWindowID(this);
                 if (shapedFrame != frame || shapedWindow != window) {
-                    InputMask.apply(window, frame, getWidth(), getHeight());
+                    InputMask.apply(window, clickThrough ? null : frame, getWidth(), getHeight());
                     shapedFrame = frame;
                     shapedWindow = window;
                 }

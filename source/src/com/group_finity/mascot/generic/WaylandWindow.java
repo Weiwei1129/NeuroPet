@@ -1,7 +1,9 @@
 package com.group_finity.mascot.generic;
 
+import com.group_finity.mascot.Mascot;
 import com.group_finity.mascot.image.NativeImage;
 import com.group_finity.mascot.image.TranslucentWindow;
+import com.group_finity.mascot.neuro.Drop;
 import java.awt.Component;
 import java.awt.Point;
 import java.awt.Rectangle;
@@ -12,9 +14,12 @@ import javax.swing.JComponent;
 
 /** Adapts the mascot engine's component geometry and mouse events to a layer sprite. */
 final class WaylandWindow extends JComponent implements TranslucentWindow {
+    private static final int MENU = 1, FILE_DROP = 2, CLICK_THROUGH = 4;
     private final int id = WaylandDesktop.add(this);
     private GenericNativeImage image;
-    private boolean disposed;
+    private volatile boolean disposed;
+    private boolean clickThrough;
+    private volatile Mascot dropTarget;
     private int buttons;
     private final WaylandPetMenu menu;
 
@@ -40,7 +45,25 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
     @Override public synchronized void updateImage() {
         if (disposed) return;
         boolean visible = isVisible() && image != null;
-        WaylandDesktop.update(id, visible ? getBounds() : new Rectangle(), visible ? image : null, menu != null);
+        int flags = menu != null ? MENU : 0;
+        if (dropTarget != null && Drop.enabled()) flags |= FILE_DROP;
+        if (clickThrough) flags |= CLICK_THROUGH;
+        WaylandDesktop.update(id, visible ? getBounds() : new Rectangle(), visible ? image : null, flags);
+    }
+
+    @Override public synchronized void setClickThrough() {
+        clickThrough = true;
+        updateImage();
+    }
+
+    void setDropTargetMascot(Mascot mascot) { dropTarget = mascot; }
+
+    void refreshFileDrop() {
+        if (dropTarget != null) updateImage();
+    }
+
+    void filesDropped(String paths) {
+        if (isShowing() && dropTarget != null) Drop.filesDropped(dropTarget, paths);
     }
 
     @Override public synchronized void dispose() {
@@ -50,6 +73,10 @@ final class WaylandWindow extends JComponent implements TranslucentWindow {
 
     void input(String type, int x, int y, int sx, int sy, int button) {
         if (!isShowing()) return;
+        if (type.equals("DROP_ENTER")) {
+            if (dropTarget != null) Drop.dragEntered(dropTarget);
+            return;
+        }
         if (menu != null) {
             if (type.equals("DISMISS")) { menu.setVisible(false); return; }
             if (type.equals("ESCAPE")) { menu.escape(); return; }

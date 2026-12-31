@@ -2,8 +2,11 @@ package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
 import com.group_finity.mascot.NativeFactory;
+import com.group_finity.mascot.generic.WaylandDesktop;
 import com.group_finity.mascot.image.TranslucentWindow;
 import com.group_finity.mascot.win.SmoothWindow;
+import com.sun.jna.Platform;
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Component;
@@ -17,7 +20,6 @@ import java.awt.dnd.DropTarget;
 import java.awt.dnd.DropTargetAdapter;
 import java.awt.dnd.DropTargetDragEvent;
 import java.awt.dnd.DropTargetDropEvent;
-import java.awt.dnd.DropTargetEvent;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
@@ -28,6 +30,7 @@ import java.util.Locale;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
+import javax.swing.SwingUtilities;
 
 /**
  * A file is dropped on one of them: she looks at its name, says something about it, and hands back a little paper. Only the name is looked at. The file is not opened, moved, copied, deleted or sent anywhere:
@@ -39,35 +42,62 @@ public final class Drop {
     static volatile java.util.function.Consumer<String> told = null;
     private static void tell(String s) { log.fine(s); java.util.function.Consumer<String> c = told; if (c != null) c.accept(s); }
 
-    static boolean on() { return NeuroCfg.on("FileDrop"); }
+    public static boolean enabled() { return NeuroCfg.on("FileDrop"); }
 
     /** Every new mascot: her window takes files. */
     public static void accept(final Mascot m, Component c) {
+        if (WaylandDesktop.registerFileDrop(c, m)) return;
         try {
             new DropTarget(c, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
-                @Override public void dragEnter(DropTargetDragEvent e) { if (!files(e)) return; Brain.later(0, () -> looks(m)); }
+                @Override public void dragEnter(DropTargetDragEvent e) { if (files(e)) dragEntered(m); }
                 @Override public void dragOver(DropTargetDragEvent e) { files(e); }
-                @Override public void dragExit(DropTargetEvent e) { }
+                @Override public void dropActionChanged(DropTargetDragEvent e) { files(e); }
                 @Override public void drop(DropTargetDropEvent e) {
-                    List<String> names = null;
+                    if (!enabled() || !e.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
+                            || (e.getSourceActions() & DnDConstants.ACTION_COPY) == 0) {
+                        e.rejectDrop();
+                        return;
+                    }
+                    e.acceptDrop(DnDConstants.ACTION_COPY);
+                    List<String> names = new ArrayList<>();
                     try {
-                        if (on() && e.isDataFlavorSupported(DataFlavor.javaFileListFlavor) && (e.getSourceActions() & DnDConstants.ACTION_COPY) != 0) {
-                            e.acceptDrop(DnDConstants.ACTION_COPY);
-                            names = new ArrayList<String>();
-                            for (Object f : (List<?>) e.getTransferable().getTransferData(DataFlavor.javaFileListFlavor)) names.add(((File) f).isDirectory() ? ((File) f).getName() + "/" : ((File) f).getName());
+                        for (Object file : (List<?>) e.getTransferable().getTransferData(DataFlavor.javaFileListFlavor)) {
+                            if (file instanceof File) names.add(displayName((File) file));
                         }
-                    } catch (Throwable t) { log.log(Level.FINE, "drop", t); }
-                    if (names == null) { e.rejectDrop(); return; }
-                    e.dropComplete(true);
-                    final List<String> l = names; Brain.later(0, () -> got(m, l));
+                    } catch (Exception error) { log.log(Level.FINE, "drop", error); }
+                    e.dropComplete(!names.isEmpty());
+                    deliver(m, names);
                 }
             }, true);
         } catch (Throwable t) { log.log(Level.FINE, "drop target", t); }
     }
     private static boolean files(DropTargetDragEvent e) {
-        boolean ok = on() && e.isDataFlavorSupported(DataFlavor.javaFileListFlavor) && (e.getSourceActions() & DnDConstants.ACTION_COPY) != 0;
+        boolean ok = enabled() && e.isDataFlavorSupported(DataFlavor.javaFileListFlavor) && (e.getSourceActions() & DnDConstants.ACTION_COPY) != 0;
         if (ok) e.acceptDrag(DnDConstants.ACTION_COPY); else e.rejectDrag();
         return ok;
+    }
+    public static void dragEntered(Mascot m) {
+        Brain.later(0, () -> { if (enabled()) looks(m); });
+    }
+
+    public static void filesDropped(Mascot m, String paths) {
+        if (!enabled()) return;
+        List<String> names = new ArrayList<>();
+        for (String path : paths.split("\u0000")) {
+            File file = new File(path);
+            if (file.isAbsolute()) names.add(displayName(file));
+        }
+        deliver(m, names);
+    }
+
+    private static String displayName(File file) {
+        String name = file.getName();
+        if (name.isEmpty()) name = file.getPath();
+        return file.isDirectory() && !name.endsWith("/") ? name + "/" : name;
+    }
+
+    private static void deliver(Mascot m, List<String> names) {
+        if (!names.isEmpty()) Brain.later(0, () -> { if (enabled()) got(m, names); });
     }
     private static void looks(Mascot m) { if (!Brain.left(m) && Brain.onFloor(m) && Brain.interruptible(m)) Brain.actNow(m, "Tuteling".equals(Brain.base(m.getImageSet())) ? "StandUp" : "SitAndFaceMouse"); }
 
@@ -106,10 +136,24 @@ public final class Drop {
     static volatile Object[] seen = null;
     private static final class Paper extends Thread {
         final Mascot m; final BufferedImage im; TranslucentWindow w; SmoothWindow s;
+        private int opacity = -1;
         Paper(Mascot m, String kind, String ext) { super("NeuroPaper"); setDaemon(true); this.m = m; im = draw(kind, ext, Math.max(0.6, Songs.scaling())); }
         @Override public void run() {
+            boolean linux = Platform.isLinux();
             try {
-                if (!Bubble.mockUnseen) { w = NativeFactory.getInstance().newTransparentWindow(); s = SmoothWindow.of(w); if (s != null) { s.ghost(); w.setAlwaysOnTop(true); } }
+                if (!Bubble.mockUnseen) {
+                    if (linux) {
+                        SwingUtilities.invokeAndWait(() -> {
+                            w = NativeFactory.getInstance().newTransparentWindow();
+                            w.setClickThrough();
+                            w.setAlwaysOnTop(true);
+                        });
+                    } else {
+                        w = NativeFactory.getInstance().newTransparentWindow();
+                        s = SmoothWindow.of(w);
+                        if (s != null) { s.ghost(); w.setAlwaysOnTop(true); }
+                    }
+                }
                 long t0 = System.currentTimeMillis(); double big = Songs.scaling(); boolean first = true; double sx = Double.NaN, sy = 0;
                 for (long t; (t = System.currentTimeMillis() - t0) < 3400 && !Brain.left(m); Thread.sleep(16)) {
                     java.awt.Rectangle b = Smooth.bounds(m); Point a = m.getAnchor(); boolean turtle = "Tuteling".equals(Brain.base(m.getImageSet()));
@@ -122,9 +166,40 @@ public final class Drop {
                     int X = (int) Math.round(sx - im.getWidth() / 2.0), Y = (int) Math.round(sy - im.getHeight() - up);
                     seen = new Object[]{im, X, Y, al};
                     if (s != null) { s.present(((DataBufferInt) im.getRaster().getDataBuffer()).getData(), im.getWidth(), im.getHeight(), X, Y, (int) (al * 255)); if (first) { first = false; w.asComponent().setBounds(X + SmoothWindow.shift, Y, im.getWidth(), im.getHeight()); w.asComponent().setVisible(true); } }
+                    else if (w != null && linux) {
+                        int level = (int) Math.round(al * 16);
+                        SwingUtilities.invokeAndWait(() -> present(X, Y, level));
+                    }
                 }
             } catch (InterruptedException e) { } catch (Throwable t) { log.log(Level.FINE, "paper", t); }
-            seen = null; if (s != null) s.close(); if (w != null) try { w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); }
+            seen = null;
+            if (s != null) s.close();
+            if (linux) SwingUtilities.invokeLater(this::disposePaper);
+            else disposePaper();
+        }
+
+        private void disposePaper() {
+            if (w != null) try { w.dispose(); } catch (RuntimeException error) { log.log(Level.FINE, "close", error); }
+        }
+
+        private void present(int x, int y, int level) {
+            if (level != opacity) {
+                opacity = level;
+                BufferedImage frame = im;
+                if (level < 16) {
+                    frame = new BufferedImage(im.getWidth(), im.getHeight(), BufferedImage.TYPE_INT_ARGB_PRE);
+                    Graphics2D graphics = frame.createGraphics();
+                    try {
+                        graphics.setComposite(AlphaComposite.SrcOver.derive(level / 16f));
+                        graphics.drawImage(im, 0, 0, null);
+                    } finally { graphics.dispose(); }
+                }
+                w.setImage(NativeFactory.getInstance().newNativeImage(frame));
+            }
+            Component view = w.asComponent();
+            view.setBounds(x, y, im.getWidth(), im.getHeight());
+            if (!view.isVisible()) view.setVisible(true);
+            w.updateImage();
         }
     }
     private static Color of(String k) {
