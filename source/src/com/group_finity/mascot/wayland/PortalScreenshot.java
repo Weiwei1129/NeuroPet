@@ -1,14 +1,13 @@
 package com.group_finity.mascot.wayland;
 
 import com.group_finity.mascot.neuro.Lang;
+import com.group_finity.mascot.linux.LinuxHelper;
 import com.group_finity.mascot.x11.X11Session;
 import com.sun.jna.Platform;
 import java.awt.GraphicsEnvironment;
 import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -41,17 +40,8 @@ public final class PortalScreenshot {
     }
 
     public static BufferedImage capture(int maxSize) throws Exception {
-        String source;
-        try (InputStream in = PortalScreenshot.class.getResourceAsStream("/portal_screenshot.py")) {
-            if (in == null) throw new IOException("Screenshot portal resource is missing");
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            for (int n; (n = in.read(buffer)) != -1;) bytes.write(buffer, 0, n);
-            source = bytes.toString("UTF-8");
-        }
-        ProcessBuilder builder = new ProcessBuilder("python3", "-u", "-c", source,
-                Lang.t("檢查螢幕截圖"), Lang.t("確認這張畫面可以給本機看圖模型看。"), Lang.t("使用這張截圖"), Lang.t("取消"))
-                .redirectError(ProcessBuilder.Redirect.INHERIT);
+        ProcessBuilder builder = LinuxHelper.launch(PortalScreenshotHelper.class,
+                Lang.t("檢查螢幕截圖"), Lang.t("確認這張畫面可以給本機看圖模型看。"), Lang.t("使用這張截圖"), Lang.t("取消"));
         // Even when the pet itself uses XWayland, review the image on native Wayland.
         builder.environment().put("GDK_BACKEND", "wayland");
         if ("".equals(builder.environment().get("WAYLAND_DISPLAY"))) builder.environment().remove("WAYLAND_DISPLAY");
@@ -71,7 +61,7 @@ public final class PortalScreenshot {
     }
 
     /** Load a bounded image for review. The portal owns the original file. */
-    private static BufferedImage read(Path file, int maxSize) throws IOException {
+    static BufferedImage read(Path file, int maxSize) throws IOException {
         if (!Files.isRegularFile(file) || Files.size(file) > 64L * 1024 * 1024) return null;
         try (ImageInputStream input = ImageIO.createImageInputStream(file.toFile())) {
             if (input == null) return null;
@@ -81,7 +71,7 @@ public final class PortalScreenshot {
             try {
                 reader.setInput(input, true, true);
                 int size = Math.max(reader.getWidth(0), reader.getHeight(0));
-                int step = Math.max(1, size / maxSize);
+                int step = Math.max(1, (int) (((long) size + maxSize - 1) / maxSize));
                 ImageReadParam params = reader.getDefaultReadParam();
                 params.setSourceSubsampling(step, step, 0, 0);
                 return reader.read(0, params);
