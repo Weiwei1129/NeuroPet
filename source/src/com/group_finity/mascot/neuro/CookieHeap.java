@@ -1,7 +1,7 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
-import com.group_finity.mascot.generic.WaylandDesktop;
+import com.group_finity.mascot.wayland.WaylandDesktop;
 import com.group_finity.mascot.neuro.Cookie.Piece;
 import java.awt.Color;
 import java.awt.Dimension;

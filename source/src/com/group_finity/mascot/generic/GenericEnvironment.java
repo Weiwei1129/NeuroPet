@@ -3,6 +3,7 @@ package com.group_finity.mascot.generic;
 import com.group_finity.mascot.environment.Area;
 import com.group_finity.mascot.environment.Environment;
 import com.group_finity.mascot.environment.MonitorGeometry;
+import com.group_finity.mascot.wayland.WaylandDesktop;
 import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;

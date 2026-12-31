@@ -1,5 +1,6 @@
 package com.group_finity.mascot.neuro;
 
+import com.group_finity.mascot.x11.LinuxWindowAlpha;
 import com.group_finity.mascot.Mascot;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
@@ -478,7 +479,7 @@ public final class Bubble {
         }
         if (best == null) best = ge.getDefaultScreenDevice().getDefaultConfiguration();
         Rectangle r = new Rectangle(best.getBounds());
-        Rectangle shellArea = com.group_finity.mascot.generic.WaylandDesktop.workArea(r);
+        Rectangle shellArea = com.group_finity.mascot.wayland.WaylandDesktop.workArea(r);
         if (shellArea != null) return shellArea;
         try {
             Insets in = Toolkit.getDefaultToolkit().getScreenInsets(best);
@@ -516,7 +517,7 @@ public final class Bubble {
         canvas = new Canvas();
         canvas.setOpaque(false);
         if (!Desktop.WIN) canvas.setDoubleBuffered(false);
-        if (com.group_finity.mascot.generic.WaylandDesktop.enabled()) {
+        if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) {
             win = null;
             layer = com.group_finity.mascot.NativeFactory.getInstance().newTransparentWindow();
             view = layer.asComponent();

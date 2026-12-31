@@ -1,5 +1,6 @@
-package com.group_finity.mascot.generic;
+package com.group_finity.mascot.wayland;
 
+import com.group_finity.mascot.generic.GenericNativeImage;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;

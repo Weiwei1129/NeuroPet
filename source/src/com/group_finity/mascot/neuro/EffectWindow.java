@@ -1,7 +1,7 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.generic.WaylandDesktop;
+import com.group_finity.mascot.wayland.WaylandDesktop;
 import com.group_finity.mascot.image.TranslucentWindow;
 import java.awt.Color;
 import java.awt.Component;

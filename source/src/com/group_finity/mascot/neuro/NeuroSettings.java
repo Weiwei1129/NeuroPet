@@ -1,5 +1,6 @@
 package com.group_finity.mascot.neuro;
 
+import com.group_finity.mascot.wayland.PortalScreenshot;
 import com.group_finity.mascot.Mascot;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -196,7 +197,7 @@ final class NeuroSettings {
             NeuroCfg.set(k, v);
         }
         NeuroCfg.set("LanguageChosen", "true");
-        if (fileDrop != Drop.enabled()) com.group_finity.mascot.generic.WaylandDesktop.refreshFileDropTargets();
+        if (fileDrop != Drop.enabled()) com.group_finity.mascot.wayland.WaylandDesktop.refreshFileDropTargets();
         for (Runnable r : onSave) r.run();
         NeuroCfg.store();
         if (engine) {

@@ -1,5 +1,6 @@
 package com.group_finity.mascot.neuro;
 
+import com.group_finity.mascot.wayland.PortalScreenshot;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;

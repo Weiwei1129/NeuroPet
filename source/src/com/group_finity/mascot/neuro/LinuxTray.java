@@ -30,7 +30,7 @@ public final class LinuxTray {
                 ProcessBuilder builder = new ProcessBuilder("python3", "-u", "-c", source,
                         new File("./img/icon.png").getAbsolutePath(), settings, summon, pause, exit)
                         .redirectError(ProcessBuilder.Redirect.INHERIT);
-                if (com.group_finity.mascot.generic.WaylandDesktop.enabled()) {
+                if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) {
                     builder.environment().put("NEUROPET_TRAY_MENU_ONLY", "1");
                 }
                 child = builder.start();

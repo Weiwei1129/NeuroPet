@@ -155,7 +155,7 @@ public final class Toast {
             if (picture != null) {
                 preview = new JLabel(new javax.swing.ImageIcon(picture));
                 preview.setHorizontalAlignment(JLabel.LEFT);
-                if (com.group_finity.mascot.generic.WaylandDesktop.enabled()) {
+                if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) {
                     preview.addMouseListener(new MouseAdapter() {});
                 } else try { canBeDragged(preview); } catch (RuntimeException ignored) { }
                 below.add(preview, BorderLayout.NORTH);
@@ -193,7 +193,7 @@ public final class Toast {
         java.util.Map<Rectangle, List<Toast>> screens = new java.util.LinkedHashMap<>();
         for (Toast toast : all) {
             if (toast.w == null) continue;
-            Rectangle area = com.group_finity.mascot.generic.WaylandDesktop.enabled() && toast.screenAt != null
+            Rectangle area = com.group_finity.mascot.wayland.WaylandDesktop.enabled() && toast.screenAt != null
                     ? Bubble.workArea(toast.screenAt)
                     : GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
             screens.computeIfAbsent(area, key -> new ArrayList<>()).add(toast);

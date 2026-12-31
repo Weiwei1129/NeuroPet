@@ -5,7 +5,7 @@ import com.group_finity.mascot.NativeFactory;
 import com.group_finity.mascot.environment.Area;
 import com.group_finity.mascot.environment.Environment;
 import com.group_finity.mascot.generic.GenericEnvironment;
-import com.group_finity.mascot.generic.WaylandDesktop;
+import com.group_finity.mascot.wayland.WaylandDesktop;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics;

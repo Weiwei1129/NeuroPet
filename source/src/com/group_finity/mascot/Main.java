@@ -112,7 +112,7 @@ public class Main {
     }
 
     public void run() {
-        com.group_finity.mascot.generic.WaylandDesktop.start();
+        com.group_finity.mascot.wayland.WaylandDesktop.start();
         this.platform = System.getProperty("sun.arch.data.model").equals("64") ? Platform.x86_64 : Platform.x86;
         this.properties = new Properties();
         File settingsFile = new File("./conf/settings.properties");
@@ -670,13 +670,13 @@ public class Main {
             linuxControls.setLocationRelativeTo(null);
         }
         linuxControls.setVisible(true);
-        if (!com.group_finity.mascot.generic.WaylandDesktop.enabled()) linuxControls.setExtendedState(JFrame.NORMAL);
+        if (!com.group_finity.mascot.wayland.WaylandDesktop.enabled()) linuxControls.setExtendedState(JFrame.NORMAL);
         linuxControls.toFront();
     }
 
     private void createLinuxControls() {
         if (linuxControls != null) return;
-        boolean nativeWayland = com.group_finity.mascot.generic.WaylandDesktop.enabled();
+        boolean nativeWayland = com.group_finity.mascot.wayland.WaylandDesktop.enabled();
         linuxControls = new JFrame("NeuroPet");
         linuxControls.setDefaultCloseOperation(nativeWayland ? JFrame.DISPOSE_ON_CLOSE : JFrame.DO_NOTHING_ON_CLOSE);
         if (!nativeWayland) {
@@ -713,7 +713,7 @@ public class Main {
             linuxControls.setVisible(true);
             linuxControls.setExtendedState(JFrame.ICONIFIED);
         }
-        if (com.group_finity.mascot.generic.WaylandDesktop.registerGnomeControls(this::showLinuxControls)) return;
+        if (com.group_finity.mascot.wayland.WaylandDesktop.registerGnomeControls(this::showLinuxControls)) return;
         com.group_finity.mascot.neuro.LinuxTray.start(command -> {
             switch (command) {
                 case "OPEN": showLinuxControls(); break;
@@ -729,7 +729,7 @@ public class Main {
 
     private void createLinuxAwtTray() {
         if (!SystemTray.isSupported()) {
-            log.log(Level.INFO, com.group_finity.mascot.generic.WaylandDesktop.enabled()
+            log.log(Level.INFO, com.group_finity.mascot.wayland.WaylandDesktop.enabled()
                     ? "System tray unavailable; use the pet context menu"
                     : "System tray unavailable; use the NeuroPet taskbar window");
             return;

@@ -27,8 +27,8 @@ public abstract class NativeFactory {
             } else if (Platform.isMac()) {
                 instance = new com.group_finity.mascot.mac.NativeFactoryImpl();
             } else if (Platform.isLinux()) {
-                instance = com.group_finity.mascot.generic.WaylandDesktop.enabled()
-                        ? new com.group_finity.mascot.generic.WaylandFactory()
+                instance = com.group_finity.mascot.wayland.WaylandDesktop.enabled()
+                        ? new com.group_finity.mascot.wayland.WaylandFactory()
                         : new com.group_finity.mascot.generic.NativeFactoryImpl();
             }
         } else if (environment.equals("virtual")) {

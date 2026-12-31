@@ -323,7 +323,7 @@ public final class NeuroMenus {
         popup.addPopupMenuListener(new PopupMenuListener() {
             ClickAway watch;
             @Override public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
-                if (!com.group_finity.mascot.generic.WaylandDesktop.enabled())
+                if (!com.group_finity.mascot.wayland.WaylandDesktop.enabled())
                     watch = ClickAway.start(NeuroMenus::openPopupBounds, close);
                 live.start();
             }
@@ -488,15 +488,15 @@ public final class NeuroMenus {
 
     /** The button one takes things with, and the other one (Windows can have them the other way round). */
     static boolean button(boolean second) {
-        if (com.group_finity.mascot.generic.WaylandDesktop.enabled()) {
-            return com.group_finity.mascot.generic.WaylandDesktop.buttonDown(second ? 3 : 1);
+        if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) {
+            return com.group_finity.mascot.wayland.WaylandDesktop.buttonDown(second ? 3 : 1);
         }
         try { return keys() && (user32.GetAsyncKeyState(second != (user32.GetSystemMetrics(23) != 0) ? 0x02 : 0x01) & 0x8000) != 0; } catch (Throwable t) { return false; }
     }
 
     static boolean anyButtonDown() {
         if (mockDown != null) return mockDown;
-        if (com.group_finity.mascot.generic.WaylandDesktop.enabled()) return button(false) || button(true);
+        if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) return button(false) || button(true);
         if (!keys()) return false;
         try {
             return (user32.GetAsyncKeyState(0x01) & 0x8000) != 0 || (user32.GetAsyncKeyState(0x02) & 0x8000) != 0

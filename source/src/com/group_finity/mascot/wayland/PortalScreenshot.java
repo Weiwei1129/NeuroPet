@@ -1,9 +1,8 @@
-package com.group_finity.mascot.neuro;
+package com.group_finity.mascot.wayland;
 
-import com.group_finity.mascot.generic.WaylandDesktop;
+import com.group_finity.mascot.neuro.Lang;
+import com.group_finity.mascot.x11.X11Session;
 import com.sun.jna.Platform;
-import com.sun.jna.platform.unix.X11;
-import com.sun.jna.ptr.IntByReference;
 import java.awt.GraphicsEnvironment;
 import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
@@ -23,17 +22,17 @@ import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 
-final class PortalScreenshot {
+public final class PortalScreenshot {
     private PortalScreenshot() {}
 
-    static boolean supportedSession() {
+    public static boolean supportedSession() {
         return Platform.isLinux() && !GraphicsEnvironment.isHeadless() && Session.WAYLAND;
     }
 
     private static final class Session {
         static final boolean WAYLAND = WaylandDesktop.enabled()
                 || "wayland".equalsIgnoreCase(System.getenv("XDG_SESSION_TYPE"))
-                || hasWaylandDisplay() || isXWayland();
+                || hasWaylandDisplay() || X11Session.isXWayland();
     }
 
     private static boolean hasWaylandDisplay() {
@@ -41,24 +40,7 @@ final class PortalScreenshot {
         return display != null && !display.isEmpty();
     }
 
-    private static boolean isXWayland() {
-        if (System.getenv("DISPLAY") == null) return false;
-        try {
-            X11 x11 = X11.INSTANCE;
-            X11.Display display = x11.XOpenDisplay(null);
-            if (display == null) return false;
-            try {
-                return x11.XQueryExtension(display, "XWAYLAND",
-                        new IntByReference(), new IntByReference(), new IntByReference());
-            } finally {
-                x11.XCloseDisplay(display);
-            }
-        } catch (RuntimeException | LinkageError e) {
-            return false;
-        }
-    }
-
-    static BufferedImage capture(int maxSize) throws Exception {
+    public static BufferedImage capture(int maxSize) throws Exception {
         String source;
         try (InputStream in = PortalScreenshot.class.getResourceAsStream("/portal_screenshot.py")) {
             if (in == null) throw new IOException("Screenshot portal resource is missing");

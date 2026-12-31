@@ -167,8 +167,8 @@ implements Serializable {
         popup.show(this.getWindow().asComponent(), x, y);
     }
     private JPopupMenu neuroPopup() {
-        JPopupMenu popup = com.group_finity.mascot.generic.WaylandDesktop.enabled()
-                ? new com.group_finity.mascot.generic.WaylandPetMenu() : new JPopupMenu();
+        JPopupMenu popup = com.group_finity.mascot.wayland.WaylandDesktop.enabled()
+                ? new com.group_finity.mascot.wayland.WaylandPetMenu() : new JPopupMenu();
         popup.addPopupMenuListener(new PopupMenuListener(){
 
             @Override
