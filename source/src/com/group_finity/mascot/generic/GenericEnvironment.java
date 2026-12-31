@@ -13,7 +13,9 @@ import java.awt.PointerInfo;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +32,8 @@ public class GenericEnvironment extends Environment {
     private Map<String, Rectangle> physical = new LinkedHashMap<String, Rectangle>();
     private Map<String, Rectangle> work = new LinkedHashMap<String, Rectangle>();
     private String primary;
+    private final Map<GraphicsDevice, String> displayKeys = new IdentityHashMap<>();
+    private int nextDisplayKey;
     private long nextRefresh;
 
     /** Poll AWT screen configuration at a bounded rate; do not wait for the engine's background cache. */
@@ -37,18 +41,28 @@ public class GenericEnvironment extends Environment {
         GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
         Map<String, Rectangle> newPhysical = new LinkedHashMap<String, Rectangle>();
         Map<String, Rectangle> newWork = new LinkedHashMap<String, Rectangle>();
-        String newPrimary = ge.getDefaultScreenDevice().getIDstring();
-        for (GraphicsDevice device : ge.getScreenDevices()) {
+        GraphicsDevice defaultDevice = ge.getDefaultScreenDevice();
+        GraphicsDevice[] devices = ge.getScreenDevices();
+        displayKeys.keySet().retainAll(Arrays.asList(devices));
+        String newPrimary = null;
+        for (GraphicsDevice device : devices) {
             GraphicsConfiguration gc = device.getDefaultConfiguration();
             Rectangle r = gc.getBounds();
             if (r.width <= 0 || r.height <= 0) continue;
             Insets insets;
             try { insets = Toolkit.getDefaultToolkit().getScreenInsets(gc); }
             catch (RuntimeException e) { insets = new Insets(0, 0, 0, 0); }
-            newPhysical.put(device.getIDstring(), new Rectangle(r));
-            newWork.put(device.getIDstring(), MonitorGeometry.workArea(r, insets));
+            // WLToolkit can report the same make and model as the ID for different outputs.
+            String key = displayKeys.computeIfAbsent(device, ignored -> Integer.toString(++nextDisplayKey));
+            if (device == defaultDevice) newPrimary = key;
+            newPhysical.put(key, new Rectangle(r));
+            newWork.put(key, MonitorGeometry.workArea(r, insets));
         }
-        if (!newPhysical.isEmpty()) { physical = newPhysical; work = newWork; primary = newPrimary; }
+        if (!newPhysical.isEmpty()) {
+            physical = newPhysical;
+            work = newWork;
+            primary = newPrimary != null ? newPrimary : newWork.keySet().iterator().next();
+        }
     }
 
     private static void updateAreas(Map<String, Area> areas, Map<String, Rectangle> rectangles) {
