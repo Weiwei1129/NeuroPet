@@ -12,8 +12,9 @@ You need a JDK 8. Run `build.bat` (Windows) or `sh build.sh`. It makes `Neurolin
 
 ## Linux desktop support (29 December 2026)
 
-This Linux port is a modification of the GPL-3.0 NeuroPet source; existing
-engine and asset licence notices remain unchanged.
+This Linux port is a modification of the GPL-3.0 NeuroPet source. The direct
+Wayland protocol bindings adapt code from Shimeji-Desktop. The JAR includes
+the [Shimeji-Desktop licence](resources/SHIMEJI-DESKTOP-LICENSE.txt).
 
 ## Linux developer validation
 

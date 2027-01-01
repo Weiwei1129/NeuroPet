@@ -36,7 +36,7 @@ enum Addon {
     MODEL("小模型", "牠們自己想的話和聊天用，在這台電腦上跑，不用連網、不用錢", 1000),
     VOICE("即時語音", "沒有預錄的話（自己想的、有你名字的）當場念出來。沒裝的話，那些只有文字；預錄的台詞照樣有聲音", 970),
     EAR("語音輸入", "按住 F8 就能用說的，不用打字。聲音只在這台電腦上變成文字，不存檔、不上傳", 199),
-    EYE("看圖", "問「我在幹嘛？」時真的看一眼螢幕。截圖只給這台電腦上的模型看，不存檔、不上傳", 1900),
+    EYE("看圖", "問「我在幹嘛？」時看一眼螢幕。截圖只給本機的看圖模型", 1900),
     WORDS("歌詞翻譯", "從網站點的歌也附上歌詞翻譯。平常聊天不會用到它", 4700);
 
     private static final Logger log = Logger.getLogger(Addon.class.getName());
@@ -63,8 +63,7 @@ enum Addon {
     // These downloads contain Windows executables. An independently installed
     // Ollama can still serve models on Linux, without the bundled installer.
     boolean windowsPackage() { return zipped() || this == EAR; }
-    // A model alone cannot provide the missing desktop-capture backend.
-    boolean unsupportedOnLinux() { return windowsPackage() || this == EYE; }
+    boolean unsupportedOnLinux() { return windowsPackage() || this == EYE && !Desktop.screenCaptureSupported(); }
     private synchronized String[] part() throws IOException { return part == null ? part = row(name()) : part; }
     /** One line of parts.tsv without its name; the addresses (the last) have spaces between them: first one that is quick in China, then where it comes from. */
     private static String[] row(String name) throws IOException {
@@ -147,7 +146,7 @@ enum Addon {
 
     /** Asks the disk or the model program: not on the event thread. */
     boolean installed() {
-        if (!Desktop.WIN && this == EYE) return false;
+        if (this == EYE) return Desktop.screenCaptureSupported() && Ollama.visionAvailable();
         if (this == EAR) return Desktop.WIN && server().isFile() && new File(ear(), MODEL_FILE).isFile();
         if (this == MODEL) Ollama.listen();
         if (this == MODEL) return Ollama.bundled() || Ollama.has(NeuroCfg.get("LlmModel"));
@@ -156,7 +155,10 @@ enum Addon {
     }
 
     /** Null: it can be installed here. */
-    String missing() { return this == EAR || zipped() || Ollama.answers() ? null : "要先有小模型（ai 資料夾）或自己裝的 Ollama"; }
+    String missing() {
+        if (this == EYE && Ollama.visionEndpoint() == null) return "看圖模型需要本機 Ollama 位址";
+        return this == EAR || zipped() || Ollama.answers() ? null : "要先有小模型（ai 資料夾）或自己裝的 Ollama";
+    }
 
     /** MB on the disk it goes to; an Ollama of the user's own keeps its models wherever it likes. */
     private long free() {
@@ -169,7 +171,7 @@ enum Addon {
     void install(Runnable changed) { install(null, changed); }
     synchronized void install(final File zip, final Runnable changed) {
         if (!Desktop.WIN && unsupportedOnLinux()) {
-            wrong = this == EYE ? "Screen capture is not available on Linux." :
+            wrong = this == EYE ? "Screen capture needs a Wayland session on Linux." :
                     "Bundled installer requires Windows; use external Ollama on Linux.";
             changed.run();
             return;
@@ -322,7 +324,7 @@ enum Addon {
             if (!Desktop.WIN && a.unsupportedOnLinux()) {
                 put();
                 state.setText(a == MODEL ? "Use external Ollama on Linux" :
-                        a == EYE ? "Screen capture unavailable on Linux" : "Windows-only bundle");
+                        a == EYE ? "Screen capture needs a Wayland session" : "Windows-only bundle");
                 state.setForeground(NeuroSettings.MUTED);
                 return;
             }

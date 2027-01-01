@@ -1,5 +1,6 @@
 package com.group_finity.mascot.neuro;
 
+import com.group_finity.mascot.wayland.PortalScreenshot;
 import com.group_finity.mascot.Mascot;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -185,6 +186,7 @@ final class NeuroSettings {
 
     void save() {
         boolean images = false, engine = false;
+        boolean fileDrop = Drop.enabled();
         String before = spoken();
         for (Map.Entry<String, Supplier<String>> e : values.entrySet()) {
             String k = e.getKey(), v = e.getValue().get();
@@ -195,6 +197,7 @@ final class NeuroSettings {
             NeuroCfg.set(k, v);
         }
         NeuroCfg.set("LanguageChosen", "true");
+        if (fileDrop != Drop.enabled()) com.group_finity.mascot.wayland.WaylandDesktop.refreshFileDropTargets();
         for (Runnable r : onSave) r.run();
         NeuroCfg.store();
         if (engine) {
@@ -894,10 +897,14 @@ final class NeuroSettings {
         toggle(b, "DesktopPeek", "偷看目前視窗的標題", "只讀視窗標題文字，不記錄鍵盤；除非你打開上面的「可以把視窗標題送過去」，不會上傳。關掉的話「我在幹嘛」也不看");
         toggle(b, "SwitchReact", "切換程式時馬上有反應", "打開或切到另一種程式，停留幾秒就會有一隻吐槽；同一種 15 分鐘內只講一次");
         number(b, "DesktopPeekChance", "平常聊到視窗的機率", "0～1；同一個程式待越久，會聊得越少", 0, 1, 0.05);
-        area(b, "TitleBlacklist", "不讀的標題關鍵字", "一行一個。無痕視窗、網路銀行、密碼管理程式本來就不讀。畫面上有這些視窗時，問「我在幹嘛」也不會截圖");
+        area(b, "TitleBlacklist", "不讀的標題關鍵字", PortalScreenshot.supportedSession()
+                ? "Wayland 讀不到其他程式的視窗標題；請在分享前檢查截圖"
+                : "一行一個。無痕視窗、網路銀行、密碼管理程式本來就不讀。畫面上有這些視窗時，問「我在幹嘛」也不會截圖");
         Card c = new Card(p, "問「我在幹嘛？」時看螢幕");
         c.add(Addon.EYE.title, Addon.EYE.about, new Addon.Row(Addon.EYE));
-        toggle(c, "ScreenLook", "允許截圖給看圖模型看", "只在你問的時候截一張目前螢幕，只送到本機 Ollama，不存檔、不上傳");
+        toggle(c, "ScreenLook", "允許截圖給看圖模型看", PortalScreenshot.supportedSession()
+                ? "Wayland 會使用桌面截圖對話框。確認圖片後才交給本機 Ollama"
+                : "只在你問的時候截一張目前螢幕，只送到本機 Ollama，不存檔、不上傳");
         combo(c, "VisionModel", "看圖模型", "qwen3-vl:2b 約 1.9GB；沒裝時改看視窗標題來猜", new String[]{"qwen3-vl:2b", "qwen2.5vl:3b"}, null, true);
         toggle(c, "VisionUseGpu", "看圖模型用顯卡", "用顯卡幾秒就看好，不用的話約半分鐘；電腦忙或遊戲模式時不會看圖");
         Card w = new Card(p, "翻譯歌詞");

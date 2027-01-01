@@ -27,10 +27,13 @@ public final class LinuxTray {
                 byte[] buffer = new byte[4096];
                 for (int n; (n = in.read(buffer)) != -1;) bytes.write(buffer, 0, n);
                 String source = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
-                child = new ProcessBuilder("python3", "-u", "-c", source,
+                ProcessBuilder builder = new ProcessBuilder("python3", "-u", "-c", source,
                         new File("./img/icon.png").getAbsolutePath(), settings, summon, pause, exit)
-                        .redirectError(ProcessBuilder.Redirect.INHERIT)
-                        .start();
+                        .redirectError(ProcessBuilder.Redirect.INHERIT);
+                if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) {
+                    builder.environment().put("NEUROPET_TRAY_MENU_ONLY", "1");
+                }
+                child = builder.start();
                 final Process running = child;
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                     try { running.getOutputStream().close(); } catch (Exception ignored) { }

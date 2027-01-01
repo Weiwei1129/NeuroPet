@@ -18,7 +18,7 @@ import java.awt.image.ImageProducer;
  * <p>
  * Currently developed by Shimeji-ee Group.
  */
-class GenericNativeImage implements NativeImage {
+public class GenericNativeImage implements NativeImage {
 
     /**
      * Java Image object.
@@ -64,7 +64,7 @@ class GenericNativeImage implements NativeImage {
         return getManagedImage().getWidth(observer);
     }
 
-    BufferedImage getManagedImage() {
+    public BufferedImage getManagedImage() {
         return managedImage;
     }
 

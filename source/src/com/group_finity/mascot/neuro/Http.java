@@ -15,7 +15,17 @@ public final class Http {
         public String text() { return body == null ? "" : new String(body, StandardCharsets.UTF_8); } }
 
     public static Resp request(String method, String url, String json, int connectMs, int readMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        return request(method, url, json, connectMs, readMs, false);
+    }
+
+    static Resp requestLocal(String method, String url, String json, int connectMs, int readMs) throws Exception {
+        return request(method, url, json, connectMs, readMs, true);
+    }
+
+    private static Resp request(String method, String url, String json, int connectMs, int readMs, boolean local) throws Exception {
+        URL address = new URL(url);
+        HttpURLConnection c = (HttpURLConnection) (local ? address.openConnection(java.net.Proxy.NO_PROXY) : address.openConnection());
+        if (local) c.setInstanceFollowRedirects(false);
         c.setRequestMethod(method);
         c.setConnectTimeout(connectMs);
         c.setReadTimeout(readMs);

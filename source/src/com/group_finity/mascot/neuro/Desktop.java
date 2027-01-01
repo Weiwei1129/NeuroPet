@@ -1,5 +1,6 @@
 package com.group_finity.mascot.neuro;
 
+import com.group_finity.mascot.wayland.PortalScreenshot;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
@@ -102,11 +103,11 @@ public final class Desktop {
         return f != null && blacklisted(f);
     }
 
-    /** Screenshot of the screen under the mouse, scaled to at most maxW wide, as base64 JPEG (or null). Our talk box is hidden meanwhile. */
+    static boolean screenCaptureSupported() { return WIN || PortalScreenshot.supportedSession(); }
+
+    /** User-selected portal screenshot on Wayland, or the screen under the mouse on Windows. */
     public static String screenshotBase64(int maxW, final java.awt.Window hide) {
-        // The window-title blacklist cannot be checked outside Windows.
-        // Fail closed rather than expose an unfiltered desktop screenshot.
-        if (!WIN && mockShot == null) return null;
+        if (maxW <= 0 || mockShot == null && (!screenCaptureSupported() || blacklistedVisible())) return null;
         try {
             java.awt.image.BufferedImage shot = mockShot;
             if (shot == null) {
@@ -114,20 +115,26 @@ public final class Desktop {
                 if (hide != null) javax.swing.SwingUtilities.invokeAndWait(() -> { wasShown[0] = hide.isShowing(); if (wasShown[0]) hide.setVisible(false); });
                 try {
                     if (wasShown[0]) Thread.sleep(250);
-                    java.awt.Point p = java.awt.MouseInfo.getPointerInfo().getLocation();
-                    Rectangle area = null;
-                    for (GraphicsDevice d : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-                        Rectangle b = d.getDefaultConfiguration().getBounds();
-                        if (b.contains(p)) area = b;
+                    if (WIN) {
+                        java.awt.Point p = java.awt.MouseInfo.getPointerInfo().getLocation();
+                        Rectangle area = null;
+                        for (GraphicsDevice d : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+                            Rectangle b = d.getDefaultConfiguration().getBounds();
+                            if (b.contains(p)) area = b;
+                        }
+                        if (area == null) area = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice().getDefaultConfiguration().getBounds();
+                        shot = new java.awt.Robot().createScreenCapture(area);
+                    } else {
+                        shot = PortalScreenshot.capture(maxW);
+                        if (shot == null) return null;
                     }
-                    if (area == null) area = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice().getDefaultConfiguration().getBounds();
-                    shot = new java.awt.Robot().createScreenCapture(area);
                 } finally {
                     if (wasShown[0]) javax.swing.SwingUtilities.invokeLater(() -> { hide.setVisible(true); });
                 }
             }
             double k = Math.min(1.0, (double) maxW / shot.getWidth());
-            int w = (int) Math.round(shot.getWidth() * k), h = (int) Math.round(shot.getHeight() * k);
+            int w = Math.max(1, (int) Math.round(shot.getWidth() * k));
+            int h = Math.max(1, (int) Math.round(shot.getHeight() * k));
             java.awt.image.BufferedImage small = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
             java.awt.Graphics2D g = small.createGraphics();
             g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
@@ -137,7 +144,11 @@ public final class Desktop {
             java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
             javax.imageio.ImageIO.write(small, "jpg", bo);
             return java.util.Base64.getEncoder().encodeToString(bo.toByteArray());
-        } catch (Throwable t) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception | LinkageError e) {
+            java.util.logging.Logger.getLogger(Desktop.class.getName()).log(java.util.logging.Level.FINE, "Screen capture", e);
             return null;
         }
     }

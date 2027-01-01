@@ -27,8 +27,9 @@ public abstract class NativeFactory {
             } else if (Platform.isMac()) {
                 instance = new com.group_finity.mascot.mac.NativeFactoryImpl();
             } else if (Platform.isLinux()) {
-                // The generic AWT/JNA renderer supports X11 (including XWayland).
-                instance = new com.group_finity.mascot.generic.NativeFactoryImpl();
+                instance = com.group_finity.mascot.wayland.WaylandDesktop.enabled()
+                        ? new com.group_finity.mascot.wayland.WaylandFactory()
+                        : new com.group_finity.mascot.generic.NativeFactoryImpl();
             }
         } else if (environment.equals("virtual")) {
             instance = new com.group_finity.mascot.virtual.NativeFactoryImpl();

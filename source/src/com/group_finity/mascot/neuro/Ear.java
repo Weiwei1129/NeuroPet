@@ -1,8 +1,5 @@
 package com.group_finity.mascot.neuro;
 
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
@@ -13,7 +10,6 @@ import java.awt.geom.Arc2D;
 import java.awt.geom.Line2D;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -284,13 +280,10 @@ final class Ear {
         private static void start() {
             if (thread != null) return;
             thread = new Thread(() -> {
-                TranslucentWindow w = null; SmoothWindow s = null;
+                SpriteEffect effect = null;
                 try {
-                    w = NativeFactory.getInstance().newTransparentWindow();
-                    s = SmoothWindow.of(w);
-                    if (s == null) return;
-                    s.ghost();
-                    w.setAlwaysOnTop(true);
+                    effect = new SpriteEffect(false);
+                    if (!effect.available()) return;
                     java.awt.Point c = Brain.cursorNow();
                     Rectangle a = Bubble.workArea(c == null ? new java.awt.Point(0, 0) : c), at = new Rectangle(a.x + (a.width - W) / 2, a.y + a.height - H - 26, W, H);
                     for (int n = 0; ; n++) {
@@ -301,13 +294,11 @@ final class Ear {
                         }
                         BufferedImage i = new BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB_PRE);
                         paint(i, t, level, n, ok);
-                        int[] px = ((DataBufferInt) i.getRaster().getDataBuffer()).getData();
-                        s.present(px, W, H, at.x, at.y, 255);
-                        if (n == 0) { w.asComponent().setBounds(at); w.asComponent().setVisible(true); s.present(px, W, H, at.x, at.y, 255); }
+                        effect.show(i, at.x, at.y);
                         Thread.sleep(40);
                     }
                 } catch (Throwable t) { log.log(Level.FINE, "sign", t); }
-                finally { synchronized (Sign.class) { if (thread == Thread.currentThread()) thread = null; } if (s != null) s.close(); if (w != null) try { w.dispose(); } catch (Throwable t) { } }
+                finally { synchronized (Sign.class) { if (thread == Thread.currentThread()) thread = null; } if (effect != null) try { effect.close(); } catch (Throwable t) { } }
             }, "NeuroEarSign");
             thread.setDaemon(true);
             thread.start();

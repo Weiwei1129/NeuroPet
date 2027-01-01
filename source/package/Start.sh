@@ -1,16 +1,49 @@
 #!/bin/sh
-# Linux launcher for NeuroPet. Uses an existing Java 8 desktop runtime.
+# Linux launcher for NeuroPet.
 set -eu
 cd -- "$(dirname -- "$0")"
 
-if [ -z "${DISPLAY:-}" ]; then
-    echo "NeuroPet requires X11 or XWayland (DISPLAY is not set)." >&2
-    exit 1
+if [ "${1:-}" = --install-gnome-extension ]; then
+    JAVA=java
+    if [ -n "${NEUROPET_WAYLAND_JAVA_HOME:-}" ]; then
+        JAVA="$NEUROPET_WAYLAND_JAVA_HOME/bin/java"
+    elif [ -x ./wayland-jre/bin/java ]; then
+        JAVA=./wayland-jre/bin/java
+    elif [ -n "${JAVA_HOME:-}" ]; then
+        JAVA="$JAVA_HOME/bin/java"
+    fi
+    exec "$JAVA" -Dfile.encoding=UTF-8 -cp Neurolings.jar com.group_finity.mascot.wayland.GnomeExtensionInstaller
 fi
+
 if [ ! -f Neurolings.jar ] || [ ! -d conf ] || [ ! -d img ] || [ ! -d lib ]; then
     echo "Copy Start.sh and the rebuilt Neurolings.jar into the extracted NeuroPet folder." >&2
     exit 1
 fi
+if [ "${1:-}" = --wayland ]; then
+    shift
+    if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        echo "Start NeuroPet --wayland from a Wayland session." >&2
+        exit 1
+    fi
+    RUNTIME=${NEUROPET_WAYLAND_JAVA_HOME:-./wayland-jre}
+    if [ ! -x "$RUNTIME/bin/java" ] || [ ! -f "$RUNTIME/lib/libawt_wlawt.so" ]; then
+        echo "Set NEUROPET_WAYLAND_JAVA_HOME to a JetBrains Runtime with WLToolkit." >&2
+        exit 1
+    fi
+    if [ ! -f lib/wayland/nashorn-core-15.7.jar ]; then
+        echo "Run prepare-wayland.sh against this NeuroPet folder to install standalone Nashorn." >&2
+        exit 1
+    fi
+    unset DISPLAY
+    exec "$RUNTIME/bin/java" -Xmx512m -Dfile.encoding=UTF-8 -Dawt.toolkit.name=WLToolkit \
+        -Dneuropet.wayland=true -cp 'Neurolings.jar:lib/*:lib/wayland/*' com.group_finity.mascot.Main "$@"
+fi
+
+if [ -z "${DISPLAY:-}" ]; then
+    echo "NeuroPet requires X11 or XWayland (DISPLAY is not set). Use --wayland for native Wayland." >&2
+    exit 1
+fi
+
 JAVA=java
 if [ -n "${JAVA_HOME:-}" ]; then JAVA="$JAVA_HOME/bin/java"; fi
 if ! command -v "$JAVA" >/dev/null 2>&1; then

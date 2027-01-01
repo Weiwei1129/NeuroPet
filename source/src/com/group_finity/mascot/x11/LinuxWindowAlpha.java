@@ -1,4 +1,4 @@
-package com.group_finity.mascot.neuro;
+package com.group_finity.mascot.x11;
 
 import java.awt.Color;
 import java.awt.GraphicsConfiguration;

@@ -115,6 +115,7 @@ implements Serializable {
     }
 
     private void mousePressed(MouseEvent event) {
+        if (maybeShowPopup(event)) return;
         if (javax.swing.SwingUtilities.isLeftMouseButton(event) && com.group_finity.mascot.neuro.Hide.click(this)) return;      // found
         if (javax.swing.SwingUtilities.isLeftMouseButton(event)) com.group_finity.mascot.neuro.Brain.beforeMousePressed(this);
         if (!this.isPaused() && this.getBehavior() != null) {
@@ -133,10 +134,9 @@ implements Serializable {
     }
 
     private void mouseReleased(MouseEvent event) {
+        if (maybeShowPopup(event)) return;
         boolean neuroClick = javax.swing.SwingUtilities.isLeftMouseButton(event) && !event.isPopupTrigger() && com.group_finity.mascot.neuro.Brain.onMouseReleased(this);
-        if (event.isPopupTrigger() && !com.group_finity.mascot.neuro.Cookie.inHand() && !com.group_finity.mascot.neuro.Props.inHand()) {
-            SwingUtilities.invokeLater(() -> this.showPopup(event.getX(), event.getY()));
-        } else if (!this.isPaused() && this.getBehavior() != null) {
+        if (!this.isPaused() && this.getBehavior() != null) {
             try {
                 synchronized (this.engineLock()) {
                     this.getBehavior().mouseReleased(Smooth.inPicture(this, event));
@@ -151,13 +151,24 @@ implements Serializable {
         if (neuroClick) com.group_finity.mascot.neuro.Brain.afterClick(this);
     }
 
+    private boolean maybeShowPopup(MouseEvent event) {
+        // Java marks the press on X11 and the release on Windows as the popup trigger.
+        if (!event.isPopupTrigger() || com.group_finity.mascot.neuro.Cookie.inHand()
+                || com.group_finity.mascot.neuro.Props.inHand()) return false;
+        SwingUtilities.invokeLater(() -> {
+            if (this.getWindow().asComponent().isShowing()) this.showPopup(event.getX(), event.getY());
+        });
+        return true;
+    }
+
     private void showPopup(int x, int y) {
         JPopupMenu popup = this.neuroPopup();
         this.getWindow().asComponent().requestFocus();
         popup.show(this.getWindow().asComponent(), x, y);
     }
     private JPopupMenu neuroPopup() {
-        JPopupMenu popup = new JPopupMenu();
+        JPopupMenu popup = com.group_finity.mascot.wayland.WaylandDesktop.enabled()
+                ? new com.group_finity.mascot.wayland.WaylandPetMenu() : new JPopupMenu();
         popup.addPopupMenuListener(new PopupMenuListener(){
 
             @Override

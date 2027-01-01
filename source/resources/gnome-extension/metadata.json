@@ -1,0 +1,7 @@
+{
+  "uuid": "neuropet-overlay@neuro.pet",
+  "name": "NeuroPet Overlay",
+  "description": "Positions NeuroPet's Wayland pet surfaces on GNOME.",
+  "shell-version": ["50"],
+  "version": 1
+}

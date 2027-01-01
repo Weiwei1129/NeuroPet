@@ -166,15 +166,29 @@ public final class Ollama {
     /** Is this model there? Asked anew every time. */
     static boolean has(String model) { try { return Http.request("GET", base() + "/api/tags", null, 800, 1500).text().contains("\"" + (model.contains(":") ? model : model + ":latest") + "\""); } catch (Throwable t) { return false; } }
 
+    /** The vision model receives desktop images only over a loopback Ollama connection. */
+    static String visionEndpoint() {
+        String address = base();
+        try {
+            String host = new java.net.URI(address).getHost();
+            return host != null && (host.equalsIgnoreCase("localhost") || host.equals("127.0.0.1")
+                    || host.equals("[::1]")) ? address : null;
+        } catch (java.net.URISyntaxException invalid) {
+            return null;
+        }
+    }
+
     /** Whether the picture model (VisionModel, e.g. qwen3-vl:2b) is installed. Cached 60 s. */
     public static boolean visionAvailable() {
         if (visionMock != null) return true;
+        String endpoint = visionEndpoint();
+        if (endpoint == null) return false;
         long now = System.currentTimeMillis();
         if (now - visionCheckedAt < 60000) return visionOk;
         visionCheckedAt = now;
         if (Online.on() && bundled()) answers();
         try {
-            Http.Resp r = Http.request("GET", base() + "/api/tags", null, 800, 1500);
+            Http.Resp r = Http.requestLocal("GET", endpoint + "/api/tags", null, 800, 1500);
             String model = NeuroCfg.get("VisionModel").trim();
             String m0 = model.contains(":") ? model : model + ":latest";
             visionOk = !model.isEmpty() && r.code == 200 && (r.text().contains("\"" + model + "\"") || r.text().contains("\"" + m0 + "\""));
@@ -188,6 +202,8 @@ public final class Ollama {
     static String vision(String system, String prompt, String imageB64, int maxTokens, String first) {
         try {
             if (visionMock != null) return visionMock.apply(prompt, imageB64);
+            String endpoint = visionEndpoint();
+            if (endpoint == null) return null;
             StringBuilder b = new StringBuilder("{");
             String model = NeuroCfg.get("VisionModel").trim();
             b.append("\"model\":").append(Http.q(model));
@@ -201,7 +217,10 @@ public final class Ollama {
             b.append(",\"options\":{\"temperature\":0.7,\"num_predict\":").append(maxTokens);
             if (!NeuroCfg.on("VisionUseGpu")) b.append(",\"num_gpu\":0");
             b.append("}}");
-            Http.Resp r = think(base(), "/api/chat", b.toString(), 150000);
+            Perf.own(true);
+            Http.Resp r;
+            try { r = Http.requestLocal("POST", endpoint + "/api/chat", b.toString(), 1500, 150000); }
+            finally { Perf.own(false); }
             if (r.code != 200) { log.fine("vision http " + r.code + " " + r.text()); return null; }
             String s = finished(r.text(), "content");
             if (s == null || !led) return s;

@@ -121,6 +121,14 @@ Ollama 位址	Ollama address	Ollama のアドレス	Ollama 주소	Ollama 地址
 一行一個。無痕視窗、網路銀行、密碼管理程式本來就不讀。畫面上有這些視窗時，問「我在幹嘛」也不會截圖	One per line. Private windows, online banking and password managers are never read anyway. While such a window is visible, "What am I doing?" takes no screenshot	1行に1つ。シークレットウィンドウ、ネットバンキング、パスワード管理ソフトはもともと読みません。画面にあるあいだは「私、何してる？」でもスクリーンショットを撮りません	한 줄에 하나씩. 시크릿 창, 인터넷 뱅킹, 비밀번호 관리 프로그램은 원래 읽지 않아요. 이런 창이 화면에 있으면 '내가 뭐 하고 있게?'라고 해도 스크린샷을 찍지 않아요	一行一个。无痕窗口、网络银行、密码管理程序本来就不读。画面上有这些窗口时，问「我在干嘛」也不会截屏
 問「我在幹嘛？」時看螢幕	Looking at the screen for "What am I doing?"	「私、何してる？」で画面を見る	'내가 뭐 하고 있게?' 때 화면 보기	问「我在干嘛？」时看屏幕
 允許截圖給看圖模型看	Let the picture AI see a screenshot	画像AIにスクリーンショットを見せる	그림 AI에게 스크린샷 보여 주기	允许截屏给看图模型看
+Wayland 會使用桌面截圖對話框。確認圖片後才交給本機 Ollama	Wayland opens the desktop screenshot dialog. Review the image before sharing it with local Ollama.	Wayland ではデスクトップのスクリーンショット画面が開きます。画像を確認してからローカルの Ollama に渡します。	Wayland에서 데스크톱 스크린샷 창을 엽니다. 로컬 Ollama와 공유하기 전에 이미지를 확인하세요.	Wayland 会使用桌面截屏对话框。确认图片后才交给本机 Ollama
+Wayland 讀不到其他程式的視窗標題；請在分享前檢查截圖	Wayland does not expose other apps' window titles. Review the screenshot before sharing it.	Wayland では他のアプリのウィンドウタイトルを取得できません。共有前にスクリーンショットを確認してください。	Wayland에서는 다른 앱의 창 제목을 읽을 수 없어요. 공유 전에 스크린샷을 확인하세요.	Wayland 读不到其他程序的窗口标题；请在分享前检查截屏
+檢查螢幕截圖	Review screenshot	スクリーンショットを確認	스크린샷 확인	检查屏幕截屏
+確認這張畫面可以給本機看圖模型看。	Check this image before sharing it with the local vision model.	ローカルの画像モデルと共有する前に、この画像を確認してください。	로컬 이미지 모델과 공유하기 전에 이 이미지를 확인하세요.	确认这张画面可以给本机看图模型看。
+使用這張截圖	Use this screenshot	このスクリーンショットを使う	이 스크린샷 사용	使用这张截屏
+沒有分享螢幕截圖	No screenshot was shared	スクリーンショットは共有されませんでした	스크린샷을 공유하지 않았어요	没有分享屏幕截屏
+問「我在幹嘛？」時看一眼螢幕。截圖只給本機的看圖模型	Takes a screenshot when you ask “What am I doing?” The image is shared only with the local vision model.	「今何してる？」と聞くと画面を見ます。画像はローカルの画像モデルにだけ渡します。	“나 뭐 하고 있어?”라고 물으면 화면을 봐요. 이미지는 로컬 이미지 모델에만 전달해요.	问「我在干嘛？」时看一眼屏幕。截屏只给本机的看图模型
+看圖模型需要本機 Ollama 位址	The vision model needs a local Ollama address.	画像モデルにはローカルの Ollama アドレスが必要です。	이미지 모델에는 로컬 Ollama 주소가 필요해요.	看图模型需要本机 Ollama 地址
 只在你問的時候截一張目前螢幕，只送到本機 Ollama，不存檔、不上傳	One picture of the current screen, only when you ask. It goes to Ollama on this PC only and is neither saved nor uploaded	聞かれたときだけ今の画面を1枚撮り、このPCの Ollama にだけ渡します。保存も送信もしません	물어볼 때만 지금 화면을 한 장 찍어 이 PC의 Ollama에만 보내요. 저장도 업로드도 안 해요	只在你问的时候截一张目前屏幕，只送到本机 Ollama，不保存、不上传
 看圖模型	Picture AI	画像AI	그림 AI	看图模型
 qwen3-vl:2b 約 1.9GB；沒裝時改看視窗標題來猜	qwen3-vl:2b is about 1.9 GB; without it they guess from the window titles	qwen3-vl:2b は約1.9GB。なければウィンドウのタイトルから当てます	qwen3-vl:2b는 약 1.9GB. 없으면 창 제목을 보고 맞혀요	qwen3-vl:2b 约 1.9GB；没装时改看窗口标题来猜

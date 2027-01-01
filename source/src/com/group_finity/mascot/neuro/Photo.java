@@ -1,16 +1,12 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -147,11 +143,11 @@ final class Photo {
         while (half.getWidth() > w * 2) { BufferedImage o = new BufferedImage(half.getWidth() / 2, half.getHeight() / 2, BufferedImage.TYPE_INT_ARGB); Graphics2D g = o.createGraphics(); g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR); g.drawImage(half, 0, 0, o.getWidth(), o.getHeight(), null); g.dispose(); half = o; }
         BufferedImage s = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB); Graphics2D g = s.createGraphics(); UiArt.quality(g); g.drawImage(half, 0, 0, w, h, null); g.dispose();
         final Toast[] t = new Toast[1];
-        t[0] = Toast.card(NeuroUi.face(m), title, words.toString(), null, NeuroSettings.ACCENT, new String[]{"複製", "打開資料夾", "好"}, s, b -> {
+        t[0] = Toast.card(NeuroUi.face(m), title, words.toString(), null, NeuroSettings.ACCENT, new String[]{"複製", "打開資料夾", "好"}, s, f, b -> {
             t[0].shut();
             if (b == 0) copy(f); else if (b == 1) open(f);
         });
-        card = t[0]; t[0].file = f;
+        card = t[0];
         t[0].shutIn(stays);
         return t[0];
     }
@@ -180,22 +176,20 @@ final class Photo {
     /** For the film of the tests: where it is and how bright; null: none. */
     static volatile Rectangle seen = null; static volatile double flash = 0;
     private static final class Finder {
-        final Rectangle r; TranslucentWindow w; SmoothWindow s;
+        final Rectangle r; SpriteEffect effect;
         Finder(Mascot m, int mid, double k, int half) {
             int up = (int) (175 * k), hw = (int) (half * k);
             r = new Rectangle(mid - hw, m.getAnchor().y - up, 2 * hw, up);
-            try { w = NativeFactory.getInstance().newTransparentWindow(); s = SmoothWindow.of(w); if (s != null) { s.ghost(); w.setAlwaysOnTop(true); } } catch (Throwable t) { log.log(Level.FINE, "finder", t); }
+            try { effect = new SpriteEffect(false); } catch (Throwable t) { log.log(Level.FINE, "finder", t); }
         }
         void show(double f) {
             seen = r; flash = f;
-            if (s == null) return;
+            if (effect == null || !effect.available()) return;
             BufferedImage i = new BufferedImage(r.width, r.height, BufferedImage.TYPE_INT_ARGB_PRE);
             Graphics2D g = i.createGraphics(); paint(g, r.width, r.height, f); g.dispose();
-            int[] px = ((DataBufferInt) i.getRaster().getDataBuffer()).getData();
-            s.present(px, r.width, r.height, r.x, r.y, 255);
-            if (!w.asComponent().isVisible()) { w.asComponent().setBounds(r); w.asComponent().setVisible(true); s.present(px, r.width, r.height, r.x, r.y, 255); }
+            effect.show(i, r.x, r.y);
         }
-        void close() { seen = null; if (s != null) s.close(); if (w != null) try { w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
+        void close() { seen = null; if (effect != null) try { effect.close(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
     }
     static void paint(Graphics2D g, int w, int h, double flash) {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);

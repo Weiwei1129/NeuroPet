@@ -17,4 +17,6 @@ public interface TranslucentWindow {
     void dispose();
 
     void setAlwaysOnTop(boolean onTop);
+
+    default void setClickThrough() {}
 }

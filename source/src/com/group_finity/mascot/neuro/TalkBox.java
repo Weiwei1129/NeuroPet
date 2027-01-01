@@ -220,6 +220,7 @@ public final class TalkBox {
         if (p.contains("vision")) return "看了螢幕截圖（只傳給本機的看圖模型，不會上傳）";
         if (!p.startsWith("secret") && (p.equals("titles") || p.equals("template"))) {
             String b = String.valueOf(Brain.blind);
+            if (b.equals("capture")) return "沒有分享螢幕截圖";
             return b.equals("busy") ? "只看了視窗標題：電腦正在忙，沒有截圖" : b.equals("off") ? "只看了視窗標題：設定裡沒有允許截圖" : b.equals("failed") ? "只看了視窗標題：看圖模型這次沒看懂，再問一次看看"
                 : "只看了視窗標題。裝了「看圖」就看得到畫面：設定 →「小模型與偷看」";
         }

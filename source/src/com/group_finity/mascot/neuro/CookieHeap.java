@@ -1,6 +1,7 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
+import com.group_finity.mascot.wayland.WaylandDesktop;
 import com.group_finity.mascot.neuro.Cookie.Piece;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -15,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import javax.swing.JComponent;
-import javax.swing.JWindow;
 import javax.swing.SwingUtilities;
 
 /**
@@ -34,6 +34,20 @@ final class CookieHeap {
     private static double middle;
     private static long next = 0;
     private static boolean sweeping = false, moved = false;
+    private static Point pileAnchor;
+    private static Rectangle pileArea;
+
+    static Rectangle area(Rectangle fallback) {
+        synchronized (Cookie.all) {
+            return pileAnchor == null ? fallback : Cookie.areaAt(pileAnchor.x, pileAnchor.y, fallback);
+        }
+    }
+
+    private static void selectArea(Rectangle requested, boolean empty) {
+        if (!WaylandDesktop.enabled() || !empty) return;
+        pileAnchor = new Point((int) requested.getCenterX(), (int) requested.getCenterY());
+        pileArea = requested;
+    }
 
     private static double big() { return Songs.scaling(); }
     private static double dx() { return 0.41 * Cookie.SIZE * big(); }
@@ -56,6 +70,8 @@ final class CookieHeap {
             int there = rain; for (Piece p : Cookie.all) if (p.heap) there++;
             n = Math.max(0, Math.min(n, MAX - there));
             if (n == 0) return 0;
+            selectArea(a, there == 0);
+            a = area(a);
             ground(a);
             boolean here = rain > 0; for (Piece p : cell.values()) here |= p.row > 1 && Math.abs(p.x - middle) < 60 * big();
             if (!here) {
@@ -70,11 +86,15 @@ final class CookieHeap {
     }
     /** One more, from there. False: there are too many. */
     static boolean one(double x, double y) {
-        Rectangle a = Cookie.area(null); final List<Mascot> l = Brain.mascots();
+        Rectangle a = Cookie.areaAt(x, y, Cookie.area(null)); final List<Mascot> l = Brain.mascots();
         synchronized (Cookie.all) {
             int there = rain; for (Piece p : Cookie.all) if (p.heap) there++;
             if (there >= MAX) return false;
-            for (Piece p : Cookie.all) if (!p.heap && p.lies && p.owner == null && p.comes == null && !apart(p)) { p.heap = true; land(p, a); }                          // what lies there already belongs to it now
+            selectArea(a, there == 0);
+            if (!a.equals(area(a))) return Cookie.drop(x, y, null) != null;
+            ground(a);
+            for (Piece p : Cookie.all) if (!p.heap && p.lies && p.owner == null && p.comes == null && !apart(p)
+                    && (pileAnchor == null || a.equals(Cookie.areaAt(p.x, p.y, a)))) { p.heap = true; land(p, a); }
             Piece p = new Piece(); p.x = x + (Brain.rnd.nextDouble() - 0.5) * 8 * big(); p.y = y; p.vy = big(); p.angle = Brain.rnd.nextDouble() * 360; p.spin = (Brain.rnd.nextDouble() - 0.5) * 16; p.heap = true;
             Cookie.all.add(p); sweeping = false;
             if (++byHand % 25 == 0) { java.util.Collections.shuffle(l, Brain.rnd); if (!l.isEmpty() && !Brain.quiet()) Brain.later(200, () -> Brain.aside(l.get(0), "cookie.pile")); }
@@ -84,13 +104,14 @@ final class CookieHeap {
     }
     /** Away with all of them, from the top down. */
     static void sweep() { synchronized (Cookie.all) { rain = 0; sweeping = true; } }
-    static void forget() { rain = 0; sweeping = false; cell.clear(); byHand = 0; moved = true; }
+    static void forget() { rain = 0; sweeping = false; cell.clear(); byHand = 0; moved = true; pileAnchor = null; pileArea = null; }
 
     // ------------------------------------------------------------ one step; true: something moves
 
     static boolean step(Rectangle a, long now) {
         synchronized (Cookie.all) {
             ground(a);
+            if (pileAnchor != null) pileArea = a;
             boolean busy = rain > 0 || sweeping;
             if (rain > 0 && now >= next) {
                 next = now + RAIN_MS; rain--;
@@ -135,7 +156,7 @@ final class CookieHeap {
     static boolean land(Piece p, Rectangle a) {
         synchronized (Cookie.all) {
             if (p.heap) moved = true;
-            if (!p.heap && (cell.isEmpty() || apart(p))) return false;
+            if (!p.heap && (cell.isEmpty() || apart(p) || pileArea != null && !pileArea.equals(a))) return false;
             int h = (int) Math.floor((p.x - left0) / dx());
             h = Math.max(0, Math.min(ground - 1, h));
             int top = -1;
@@ -180,7 +201,7 @@ final class CookieHeap {
 
     // ------------------------------------------------------------ how it looks
 
-    private static JWindow w; private static Face face;                    // on the thread of the windows
+    private static EffectWindow w;                    // on the thread of the windows
     private static volatile Rectangle where = new Rectangle();
     /** What lies in front is lower. */
     static List<Piece> drawn() {
@@ -215,15 +236,17 @@ final class CookieHeap {
         SwingUtilities.invokeLater(() -> {
             if (w == null) {
                 if (!seen) return;
-                w = new JWindow(); w.setName("NeuroCookies"); w.setFocusableWindowState(false); w.setAlwaysOnTop(true); w.setBackground(new Color(0, 0, 0, 0));
-                face = new Face(); face.setPreferredSize(new Dimension(b.width, b.height)); w.setContentPane(face);
+                Face face = new Face();
+                face.setPreferredSize(new Dimension(b.width, b.height));
                 face.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
                 face.addMouseListener(new java.awt.event.MouseAdapter() { @Override public void mousePressed(java.awt.event.MouseEvent e) { if (SwingUtilities.isLeftMouseButton(e)) { Piece p = at(where.x + e.getX(), where.y + e.getY()); if (p != null) Cookie.grab(p); } } });
+                w = new EffectWindow("NeuroCookies", face, true);
             }
-            if (!where.equals(b)) { where = b; w.setBounds(b); }
-            face.repaint();
+            where = b;
+            w.setBounds(b);
+            if (seen) w.redraw();
             if (w.isVisible() != seen && !Bubble.mockUnseen) w.setVisible(seen);
-            if (!seen) { w.dispose(); w = null; face = null; where = new Rectangle(); }
+            if (!seen) { w.dispose(); w = null; where = new Rectangle(); }
         });
     }
 }

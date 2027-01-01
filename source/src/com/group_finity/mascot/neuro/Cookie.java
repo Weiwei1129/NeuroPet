@@ -1,7 +1,11 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
+import com.group_finity.mascot.NativeFactory;
 import com.group_finity.mascot.environment.Area;
+import com.group_finity.mascot.environment.Environment;
+import com.group_finity.mascot.generic.GenericEnvironment;
+import com.group_finity.mascot.wayland.WaylandDesktop;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics;
@@ -19,7 +23,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
 import javax.swing.JComponent;
-import javax.swing.JWindow;
 import javax.swing.SwingUtilities;
 
 /**
@@ -57,7 +60,7 @@ public final class Cookie {
         boolean snapped, shared, eyed, far;                                // this bite is off already (she chews); half of it has been given away; somebody has looked at it in the hand; it has rolled far away
         Mascot to; boolean hop; long flies;                                // it goes into her hands: out of the air, or (hop) out of the hand of the user
         Mascot aim;                                                        // thrown to her
-        JWindow w; Face face;
+        EffectWindow w; int drawn = -1;
     }
     static final List<Piece> all = new ArrayList<Piece>();                    // lock: all
     private static final Map<Mascot, java.util.ArrayDeque<Long>> eaten = new WeakHashMap<Mascot, java.util.ArrayDeque<Long>>();       // lock: all
@@ -125,6 +128,15 @@ public final class Cookie {
         return java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
     }
 
+    static Rectangle areaAt(double x, double y, Rectangle fallback) {
+        if (!WaylandDesktop.enabled()) return fallback;
+        Environment desktop = NativeFactory.getInstance().getEnvironment();
+        if (!(desktop instanceof GenericEnvironment)) return fallback;
+        Area area = ((GenericEnvironment) desktop).workAreaAt(new Point((int) x, (int) y), null, true);
+        Rectangle selected = area.toRectangle();
+        return selected.isEmpty() ? fallback : selected;
+    }
+
     // ------------------------------------------------------------ the cookie by itself
 
     private static void loop() {
@@ -134,17 +146,22 @@ public final class Cookie {
                 long now = System.currentTimeMillis();
                 List<Piece> l;
                 synchronized (all) { if (all.isEmpty() && !CookieHeap.raining() || !on()) { thread = null; break; } }
-                Rectangle a = area(null);
-                boolean busy = CookieHeap.step(a, now);
+                Rectangle a = area(null), pile = CookieHeap.area(a);
+                boolean busy = CookieHeap.step(pile, now);
                 synchronized (all) { l = new ArrayList<Piece>(all); }                               // (after the step: what has just been swept away must not come down again)
-                for (Piece p : l) try { if (CookieHeap.placed(p)) { if (p.w != null) show(p); continue; } busy = true; move(p, a, now); show(p); } catch (Throwable t) { log.log(Level.FINE, "cookie", t); }
+                for (Piece p : l) try {
+                    if (CookieHeap.placed(p)) { if (p.w != null) show(p); continue; }
+                    busy = true;
+                    move(p, p.heap ? pile : areaAt(p.x, p.y, a), now);
+                    show(p);
+                } catch (Throwable t) { log.log(Level.FINE, "cookie", t); }
                 if (now - think > 200) { think = now; try { think(l, now); } catch (Throwable t) { log.log(Level.FINE, "cookie", t); } }
-                CookieHeap.show(a); Replay.crumbs(l);
+                CookieHeap.show(pile); Replay.crumbs(l);
                 Thread.sleep(busy ? 25 : 60);
             }
         } catch (InterruptedException e) { }
         Replay.crumbs(new ArrayList<Piece>());
-        if (!on()) clear(); else CookieHeap.show(area(null));                                  // (somebody may have got a new one just now)
+        if (!on()) clear(); else CookieHeap.show(CookieHeap.area(area(null)));                  // (somebody may have got a new one just now)
     }
     /** Test hook: the other button. */
     static volatile Boolean mockSecond = null;
@@ -693,7 +710,7 @@ public final class Cookie {
         long now = System.currentTimeMillis();
         return p.comes == p.victim ? now - p.claimed < 9000 : now < p.back + 2500;
     }
-    public static void crunch(Mascot m) { Piece p = of(m, true); if (p == null) return; if (!turtle(m)) p.snapped = true; else if (p.face != null) SwingUtilities.invokeLater(p.face::repaint); }
+    public static void crunch(Mascot m) { Piece p = of(m, true); if (p == null) return; if (!turtle(m)) p.snapped = true; else SwingUtilities.invokeLater(() -> { if (p.w != null) p.w.redraw(); }); }
     /** The bite she is chewing just now is gone too. False: that was the last one. */
     private static boolean settle(Piece p) {
         if (!p.snapped) return true;
@@ -781,9 +798,9 @@ public final class Cookie {
         }
     }
     static final class Face extends JComponent {
-        final Piece p; private int drawn = -1;
+        final Piece p;
         Face(Piece p) { this.p = p; }
-        @Override protected void paintComponent(Graphics g) { drawn = Math.min(BITES - 1, p.bites); g.drawImage(sprite(p.bites, p.angle, getWidth()), 0, 0, null); }
+        @Override protected void paintComponent(Graphics g) { g.drawImage(sprite(p.bites, p.angle, getWidth()), 0, 0, null); }
     }
     /** Seen as long as nobody holds it in her hands (the pictures of eating have their own). */
     private static void show(final Piece p) {
@@ -793,16 +810,20 @@ public final class Cookie {
             int s = (int) Math.round(SIZE * Songs.scaling());
             if (p.w == null) {
                 if (!seen) return;
-                JWindow w = new JWindow();
-                w.setName("NeuroCookie"); w.setFocusableWindowState(false); w.setAlwaysOnTop(true); w.setBackground(new Color(0, 0, 0, 0));
-                p.face = new Face(p); p.face.setPreferredSize(new Dimension(s, s)); w.setContentPane(p.face); w.pack();
-                p.face.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
-                p.face.addMouseListener(new java.awt.event.MouseAdapter() { @Override public void mousePressed(java.awt.event.MouseEvent e) { if (SwingUtilities.isLeftMouseButton(e)) grab(p); } });
-                p.w = w;
+                Face face = new Face(p);
+                face.setPreferredSize(new Dimension(s, s));
+                face.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+                face.addMouseListener(new java.awt.event.MouseAdapter() {
+                    @Override public void mousePressed(java.awt.event.MouseEvent e) {
+                        if (SwingUtilities.isLeftMouseButton(e)) grab(p);
+                    }
+                });
+                p.w = new EffectWindow("NeuroCookie", face, true);
             }
-            if (p.face.drawn != Math.min(BITES - 1, p.bites)) p.face.repaint();
-            Point at = new Point((int) Math.round(p.x) - s / 2, (int) Math.round(p.y) - s / 2);
-            if (!p.w.getLocation().equals(at)) p.w.setLocation(at);
+            int x = (int) Math.round(p.x) - s / 2, y = (int) Math.round(p.y) - s / 2;
+            p.w.setBounds(new Rectangle(x, y, s, s));
+            int look = Math.min(BITES - 1, p.bites) * 360 + Math.floorMod((int) Math.round(p.angle), 360);
+            if (p.drawn != look) { p.drawn = look; p.w.redraw(); }
             if (p.w.isVisible() != seen && !Bubble.mockUnseen) p.w.setVisible(seen);
         });
     }

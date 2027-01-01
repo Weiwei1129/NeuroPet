@@ -1,5 +1,6 @@
 package com.group_finity.mascot.neuro;
 
+import com.group_finity.mascot.x11.LinuxWindowAlpha;
 import com.group_finity.mascot.Mascot;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
@@ -478,6 +479,8 @@ public final class Bubble {
         }
         if (best == null) best = ge.getDefaultScreenDevice().getDefaultConfiguration();
         Rectangle r = new Rectangle(best.getBounds());
+        Rectangle shellArea = com.group_finity.mascot.wayland.WaylandDesktop.workArea(r);
+        if (shellArea != null) return shellArea;
         try {
             Insets in = Toolkit.getDefaultToolkit().getScreenInsets(best);
             r.x += in.left; r.y += in.top; r.width -= in.left + in.right; r.height -= in.top + in.bottom;
@@ -490,6 +493,8 @@ public final class Bubble {
     private static final List<Bubble> visible = new java.util.concurrent.CopyOnWriteArrayList<Bubble>();
 
     private final JWindow win;
+    private final com.group_finity.mascot.image.TranslucentWindow layer;
+    private final java.awt.Component view;
     private final Canvas canvas;
     private final Runnable onClick;
     private final boolean translucent;
@@ -509,36 +514,44 @@ public final class Bubble {
 
     public Bubble(Runnable onClick) {
         this.onClick = onClick;
-        win = new JWindow();
-        win.setAlwaysOnTop(true);
-        win.setFocusableWindowState(false);
-        try { win.setType(Window.Type.UTILITY); } catch (Throwable t) { }
-        GraphicsDevice gd = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
-        translucent = gd.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
-        if (translucent) win.setBackground(new Color(0, 0, 0, 0));
-        if (!Desktop.WIN && translucent) {
-            win.getRootPane().setOpaque(false);
-            win.getRootPane().setDoubleBuffered(false);
-            win.getLayeredPane().setOpaque(false);
-            win.getLayeredPane().setDoubleBuffered(false);
-            win.addPropertyChangeListener("graphicsConfiguration", e -> SwingUtilities.invokeLater(() -> {
-                if (win.isDisplayable()) {
-                    LinuxWindowAlpha.ensure(win);
-                    win.repaint();
-                }
-            }));
-        }
-        if (mockUnseen) win.setOpacity(0f);
         canvas = new Canvas();
         canvas.setOpaque(false);
         if (!Desktop.WIN) canvas.setDoubleBuffered(false);
-
-        win.setContentPane(canvas);
-        canvas.addMouseListener(new MouseAdapter() {
+        if (com.group_finity.mascot.wayland.WaylandDesktop.enabled()) {
+            win = null;
+            layer = com.group_finity.mascot.NativeFactory.getInstance().newTransparentWindow();
+            view = layer.asComponent();
+            translucent = true;
+        } else {
+            layer = null;
+            win = new JWindow();
+            view = win;
+            win.setAlwaysOnTop(true);
+            win.setFocusableWindowState(false);
+            try { win.setType(Window.Type.UTILITY); } catch (Throwable t) { }
+            GraphicsDevice gd = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
+            translucent = gd.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
+            if (translucent) win.setBackground(new Color(0, 0, 0, 0));
+            if (!Desktop.WIN && translucent) {
+                win.getRootPane().setOpaque(false);
+                win.getRootPane().setDoubleBuffered(false);
+                win.getLayeredPane().setOpaque(false);
+                win.getLayeredPane().setDoubleBuffered(false);
+                win.addPropertyChangeListener("graphicsConfiguration", e -> SwingUtilities.invokeLater(() -> {
+                    if (win.isDisplayable()) {
+                        LinuxWindowAlpha.ensure(win);
+                        win.repaint();
+                    }
+                }));
+            }
+            if (mockUnseen) win.setOpacity(0f);
+            win.setContentPane(canvas);
+        }
+        (layer == null ? canvas : view).addMouseListener(new MouseAdapter() {
             @Override public void mousePressed(MouseEvent e) { if (Bubble.this.onClick != null) Bubble.this.onClick.run(); }
         });
         revealTimer = new Timer(35, e -> {
-            canvas.repaint();
+            refreshCaption();
             if (System.currentTimeMillis() - revealStart >= revealMs) ((Timer) e.getSource()).stop();
         });
     }
@@ -567,7 +580,7 @@ public final class Bubble {
                 int pad = style.pad();
                 w = Math.max(48, lay.allW() + pad * 2 + 4);
                 h = lay.allH() + pad * 2 + style.tail();
-                win.setSize(w, h);
+                view.setSize(w, h);
                 long natural = 250 + Lang.weight(text) * 75L;      // ≈13 字／秒 when there is no voice
                 revealMs = !style.typewriter ? 0 : whose != null ? speakMs : Math.max(300, Math.min(speakMs > 0 ? (long) (speakMs * 0.9) : natural, 9000));
                 revealStart = System.currentTimeMillis();
@@ -575,13 +588,27 @@ public final class Bubble {
                 visible.add(this);
                 place(m != null ? null : fallbackBounds);
                 if (!translucent) { try { win.setShape(bubbleShape(w, h, style.tail(), tailX, tailDown)); } catch (Throwable t) { } }
-                canvas.repaint();
-                if (!win.isVisible()) win.setVisible(true);
+                refreshCaption();
+                if (!view.isVisible()) view.setVisible(true);
                 if (revealMs > 0) revealTimer.restart(); else revealTimer.stop();
             } catch (Throwable t) {
                 log.log(Level.FINE, "bubble show", t);
             }
         });
+    }
+
+    private void refreshCaption() {
+        if (layer == null) {
+            canvas.repaint();
+            return;
+        }
+        if (style == null || lay == null) return;
+        BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
+        Graphics2D g = image.createGraphics();
+        try { if (!mockUnseen) Bubble.paint(g, style, lay, w, h, tailX, tailDown, revealCount()); }
+        finally { g.dispose(); }
+        layer.setImage(com.group_finity.mascot.NativeFactory.getInstance().newNativeImage(image));
+        layer.updateImage();
     }
 
     int revealCount() {
@@ -611,12 +638,12 @@ public final class Bubble {
         int x = headX - w / 2;
         // keep clear of bubbles that are already up: move up (or down) by their height, at most twice
         Rectangle me = new Rectangle(x, y, w, h);
-        if (over != null && over.win.isVisible()) { Rectangle r = over.win.getBounds(); int in = style.caption ? style.pad() : -2; me.x = r.x + (r.width - w) / 2; me.y = r.y - h + in >= wa.y ? r.y - h + in : r.y + r.height - in; }
+        if (over != null && over.view.isVisible()) { Rectangle r = over.view.getBounds(); int in = style.caption ? style.pad() : -2; me.x = r.x + (r.width - w) / 2; me.y = r.y - h + in >= wa.y ? r.y - h + in : r.y + r.height - in; }
         else for (int k = 0; k < 2; k++) {
             boolean moved = false;
             for (Bubble o : visible) {
-                if (o == this || o.over == this || !o.win.isVisible() || visible.indexOf(o) > visible.indexOf(this)) continue;
-                Rectangle r = o.win.getBounds();
+                if (o == this || o.over == this || !o.view.isVisible() || visible.indexOf(o) > visible.indexOf(this)) continue;
+                Rectangle r = o.view.getBounds();
                 if (r.intersects(me)) { me.y = above ? r.y - h - 2 : r.y + r.height + 2; moved = true; }
             }
             if (!moved) break;
@@ -629,30 +656,33 @@ public final class Bubble {
         tailDown = down;
         tailX = tx;
         if (reshape) { try { win.setShape(bubbleShape(w, h, style.tail(), tailX, tailDown)); } catch (Throwable t) { } }
-        if (win.getX() != x || win.getY() != y) win.setLocation(x, y);
-        if (tail) canvas.repaint();
+        if (view.getX() != x || view.getY() != y) {
+            view.setLocation(x, y);
+            if (layer != null) layer.updateImage();
+        }
+        if (tail) refreshCaption();
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean placing = new java.util.concurrent.atomic.AtomicBoolean();
 
     /** Called from the animation loop: keep following the character. */
     public void follow(final Mascot m) {
-        if (!win.isVisible() || !placing.compareAndSet(false, true)) return;
+        if (!view.isVisible() || !placing.compareAndSet(false, true)) return;
         SwingUtilities.invokeLater(() -> { placing.set(false); try { place(null); } catch (Throwable t) { } });
     }
 
     /** Old signature, kept for callers that only know the bounds. */
     public void follow(final Rectangle mb) {
-        if (!win.isVisible()) return;
+        if (!view.isVisible()) return;
         SwingUtilities.invokeLater(() -> { try { if (owner.get() != null) place(null); else place(mb); } catch (Throwable t) { } });
     }
 
     public void hide() {
         visible.remove(this);
-        SwingUtilities.invokeLater(() -> { try { revealTimer.stop(); win.setVisible(false); } catch (Throwable t) { } });
+        SwingUtilities.invokeLater(() -> { try { revealTimer.stop(); view.setVisible(false); } catch (Throwable t) { } });
     }
 
-    public boolean isShowing() { return win.isVisible(); }
+    public boolean isShowing() { return view.isVisible(); }
 
     /** Once a second: takes away the words of anybody who is not there any more. */
     static void sweep() {
@@ -665,15 +695,15 @@ public final class Bubble {
     /** Test hook: the words are there, but so transparent that nobody sees them. */
     static volatile boolean mockUnseen = false;
     /** Test hook: how many are on the screen. */
-    static int showing() { int n = 0; for (Bubble b : visible) if (b.win.isVisible()) n++; return n; }
+    static int showing() { int n = 0; for (Bubble b : visible) if (b.view.isVisible()) n++; return n; }
 
     /** Test hook: where the words of a song are, the ones in front first. */
-    static Rectangle[] where() { List<Rectangle> l = new ArrayList<Rectangle>(); for (Bubble b : visible) if (b.whose != null && b.win.isVisible()) l.add(b.over == null ? 0 : l.size(), b.win.getBounds()); return l.toArray(new Rectangle[0]); }
+    static Rectangle[] where() { List<Rectangle> l = new ArrayList<Rectangle>(); for (Bubble b : visible) if (b.whose != null && b.view.isVisible()) l.add(b.over == null ? 0 : l.size(), b.view.getBounds()); return l.toArray(new Rectangle[0]); }
 
     public void dispose() {
         dead = true;
         visible.remove(this);
-        SwingUtilities.invokeLater(() -> { try { revealTimer.stop(); win.dispose(); } catch (Throwable t) { } });
+        SwingUtilities.invokeLater(() -> { try { revealTimer.stop(); if (layer != null) layer.dispose(); else win.dispose(); } catch (Throwable t) { } });
     }
 
     final class Canvas extends JComponent {

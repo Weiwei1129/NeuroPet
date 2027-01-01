@@ -16,10 +16,9 @@ A desktop pet with Neuro, Evil and Vedal (fan-made, not official).
 
 ### Linux (experimental, X11 / XWayland)
 
-The Java desktop pet can be built from source on Linux. It still needs a
-Java **8 desktop JDK** (the original animation engine uses Nashorn) and an
-X11-capable display. On KDE Plasma/Bazzite use XWayland in your Wayland session
-or an X11 session. This does not add a native Wayland surface protocol.
+Build the Java desktop pet with a **Java 8 desktop JDK**. The default Linux
+launcher uses an X11 or XWayland display. See the native Wayland setup below
+for compositors that support layer shell.
 
 1. Extract the existing NeuroPet Lite package to a folder you can write to,
    retaining its `conf`, `img`, `lib` and other assets. The bundled Windows
@@ -44,15 +43,67 @@ input-only shapes (so transparent pixels do not block clicks), and true
 per-monitor work areas rather than one virtual bounding rectangle. Java 8's
 alpha visual is restored after monitor changes. A compositing display with
 ARGB support is recommended. Windows-specific features
-(application/window awareness and manipulation, screen capture, system-audio
+(application/window awareness and manipulation, system-audio
 monitoring, Windows-bundled speech/AI installers, encrypted online API-key
 storage and automatic updates) are not supported by this port. The optional
 local model can be provided by a separately installed Ollama with the URL
 and model configured in Settings. Use the recorded-line fallback, and rebuild
 the JAR manually for updates. The Linux build and synthetic GUI tests were
 run on KDE Plasma/XWayland with uneven stacked monitors; compositor-specific
-visual behavior, native Wayland, audio and Windows-specific features remain
+visual behavior, audio and Windows-specific features remain
 experimental or unverified.
+
+### Linux (experimental, native Wayland)
+
+1. Build and copy the JAR and `Start.sh` as above. Install the system
+   Wayland client library, GLib/GIO, and Cairo. On Debian and Ubuntu, the
+   Wayland client and Cairo packages are `libwayland-client0` and `libcairo2`.
+2. Run `sh source/package/prepare-wayland.sh /path/to/NeuroPet` from the
+   repository to install standalone Nashorn in the extracted folder.
+3. In a Wayland session with `zwlr_layer_shell_v1` or the GNOME extension
+   below, run:
+   ```sh
+   NEUROPET_WAYLAND_JAVA_HOME=/path/to/jbr sh /path/to/NeuroPet/Start.sh --wayland
+   ```
+   The JetBrains Runtime must include WLToolkit. The launcher also looks
+   for a `wayland-jre` directory in the extracted folder.
+
+The overlay renderer connects directly to Wayland on one thread in the Java
+process. Each pet, caption, menu, prop, and effect uses a Wayland subsurface
+under its monitor's transparent overlay. Movements are applied together per monitor.
+Moving a sprite reuses its pixel buffer and input region. The right-click
+menu opens beside the pet. Decorative animations such as hearts and fireworks
+let pointer input through. Settings and controls use native Wayland Swing
+windows. Open **NeuroPet controls** from the tray icon.
+The window manager's close button closes the controls while the pets keep
+running. Pointer tracking is limited to NeuroPet surfaces and active drags.
+Drag local files or folders from your file manager onto a pet to see its paper
+animation and hear or read its reaction. NeuroPet uses the filenames and checks
+whether an item is a folder. It leaves the files in place.
+
+On Wayland, **What am I doing?** can take a screenshot through the XDG
+Desktop Portal. This also applies when NeuroPet runs through XWayland.
+Install a screenshot-capable desktop portal and GTK 3. In Settings, enable
+screenshots and configure a vision model in local Ollama. Review the image
+before sharing it with the model. The desktop portal may create a screenshot
+file.
+
+#### GNOME Shell 50
+
+GNOME Shell uses the bundled **NeuroPet Overlay** extension to position
+NeuroPet's native Wayland windows within each monitor's work area. Install
+it from the extracted NeuroPet folder:
+
+```sh
+sh ./Start.sh --install-gnome-extension
+```
+
+Start a new GNOME session and enable **NeuroPet Overlay** in Extensions, or
+run `gnome-extensions enable neuropet-overlay@neuro.pet`. Then launch
+NeuroPet with `sh ./Start.sh --wayland`. Open **NeuroPet controls** from
+the NeuroPet menu in the top panel. If you disable and re-enable the
+extension, restart NeuroPet to reconnect its overlays. Standalone Mutter
+requires a different backend because it cannot load GNOME Shell extensions.
 
 ### Updating a pet you already have
 

@@ -1,8 +1,5 @@
 package com.group_finity.mascot.neuro;
 
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.List;
@@ -71,15 +68,14 @@ final class Fireworks {
     }
     /** A window; it is used again for the next one. */
     private static final class Pane {
-        TranslucentWindow w; SmoothWindow s; boolean up = false;
-        Pane() { if (Bubble.mockUnseen) return; w = NativeFactory.getInstance().newTransparentWindow(); s = SmoothWindow.of(w); if (s != null) { s.ghost(); w.setAlwaysOnTop(true); } }
+        final SpriteEffect effect = new SpriteEffect(false);
+        boolean up;
         void show(int[] px, int wide, int high, int x, int y, int alpha) {
-            if (s == null) return;
-            s.present(px, wide, high, x, y, alpha);
-            if (!up) { up = true; w.asComponent().setBounds(x + SmoothWindow.shift, y, wide, high); w.asComponent().setVisible(true); s.present(px, wide, high, x, y, alpha); }
+            up = effect.available();
+            effect.show(px, wide, high, x, y, alpha);
         }
-        void hide() { if (up) { up = false; w.asComponent().setVisible(false); } }
-        void close() { if (s != null) s.close(); if (w != null) try { w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
+        void hide() { up = false; effect.hide(); }
+        void close() { try { effect.close(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
     }
 
     static final int TW = 13, TH = 96;

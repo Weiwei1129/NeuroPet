@@ -1,9 +1,6 @@
 package com.group_finity.mascot.neuro;
 
 import com.group_finity.mascot.Mascot;
-import com.group_finity.mascot.NativeFactory;
-import com.group_finity.mascot.image.TranslucentWindow;
-import com.group_finity.mascot.win.SmoothWindow;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
@@ -65,19 +62,19 @@ final class Lights {
     private static int[] paper; private static final int[] sheet = new int[190 * 200];           // BODY_W x BODY_H
     /** A window and what is in it. */
     private static final class Part {
-        final TranslucentWindow w; final SmoothWindow s; int[] px; Rectangle at = new Rectangle(); int alpha = -1; boolean fresh, up;
-        Part() { w = NativeFactory.getInstance().newTransparentWindow(); s = SmoothWindow.of(w); if (s != null) { s.ghost(); w.setAlwaysOnTop(true); } }
-        void put(int alpha) { up = true;
-            if (s == null || px == null) return;
-            if (!fresh && alpha == this.alpha) return;
-            s.present(fresh ? px : null, at.width, at.height, at.x, at.y, alpha);
-            fresh = false; this.alpha = alpha;
-            if (!w.asComponent().isVisible()) { w.asComponent().setBounds(at); w.asComponent().setVisible(true); s.present(px, at.width, at.height, at.x, at.y, alpha); }
+        final SpriteEffect effect = new SpriteEffect(true);
+        int[] px; Rectangle at = new Rectangle(); int alpha = -1; boolean fresh, up;
+        void put(int alpha) {
+            boolean wasUp = up;
+            up = true;
+            if (!effect.available() || px == null || wasUp && !fresh && alpha == this.alpha) return;
+            effect.show(fresh || !wasUp ? px : null, at.width, at.height, at.x, at.y, alpha);
+            fresh = false;
+            this.alpha = alpha;
         }
-        void hide() { up = false; if (w.asComponent().isVisible()) w.asComponent().setVisible(false); }
-        /** Its window right behind hers. */
-        void s_(Mascot m) { if (s != null) Songs.behind(s.handle(), m); }
-        void close() { if (s != null) s.close(); try { w.dispose(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
+        void hide() { up = false; effect.hide(); }
+        void s_(Mascot m) { effect.behind(m); }
+        void close() { try { effect.close(); } catch (Throwable t) { log.log(Level.FINE, "close", t); } }
     }
 
     // ------------------------------------------------------------------ how it looks
