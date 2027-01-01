@@ -54,7 +54,8 @@ final class SpriteEffect implements AutoCloseable {
         } else if (available()) {
             if (pixels != null) {
                 BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE);
-                image.getRaster().setDataElements(0, 0, width, height, pixels);
+                int[] target = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+                System.arraycopy(pixels, 0, target, 0, width * height);
                 window.setImage(NativeFactory.getInstance().newNativeImage(image));
             }
             present(width, height, x, y, opacity);

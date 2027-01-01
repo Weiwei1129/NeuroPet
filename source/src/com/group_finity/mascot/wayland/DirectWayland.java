@@ -44,7 +44,7 @@ final class DirectWayland implements AutoCloseable {
     private final Map<Integer, GlobalInfo> globals = new LinkedHashMap<>();
     final Map<Pointer, Output> outputs = new LinkedHashMap<>();
     private WaylandLoop.Source readSource, writeSource, flushTask;
-    private Pointer compositor, layerShell, xdgShell, xdgOutputManager, dataManager, seat, pointer, keyboard;
+    private Pointer compositor, layerShell, xdgShell, xdgOutputManager, dataManager, alphaModifier, viewporter, seat, pointer, keyboard;
     private int seatId, seatVersion;
     private double scrollDelta, axisDelta;
     private int axisSteps;
@@ -114,6 +114,8 @@ final class DirectWayland implements AutoCloseable {
         }
         xdgOutputManager = bind("zxdg_output_manager_v1", XdgOutputInterfaces.MANAGER, 2);
         dataManager = bind("wl_data_device_manager", protocolSymbol("wl_data_device_manager_interface"), 3);
+        alphaModifier = bind("wp_alpha_modifier_v1", AlphaModifierInterfaces.MANAGER, 1);
+        viewporter = bind("wp_viewporter", ViewporterInterfaces.VIEWPORTER, 1);
         bindSeat();
         initialized = true;
         for (GlobalInfo global : globals.values()) if (global.name.equals("wl_output")) addOutput(global);
@@ -143,6 +145,33 @@ final class DirectWayland implements AutoCloseable {
 
     Pointer surface() { return create(compositor, 0, protocolSymbol("wl_surface_interface"), version(compositor), (Object) null); }
     void destroySurface(Pointer surface) { destroy(surface, 0); }
+
+    Pointer alphaSurface(Pointer surface) {
+        if (alphaModifier == null) return null;
+        return create(alphaModifier, AlphaModifierInterfaces.GET_SURFACE, AlphaModifierInterfaces.SURFACE,
+                version(alphaModifier), null, surface);
+    }
+
+    void setAlphaMultiplier(Pointer alphaSurface, int opacity) {
+        int clamped = Math.max(0, Math.min(255, opacity));
+        send(alphaSurface, AlphaModifierInterfaces.SET_MULTIPLIER, clamped * 0x01010101);
+    }
+
+    void destroyAlphaSurface(Pointer alphaSurface) { destroy(alphaSurface, AlphaModifierInterfaces.DESTROY); }
+
+    Pointer viewport(Pointer surface) {
+        if (viewporter == null) return null;
+        return create(viewporter, ViewporterInterfaces.GET_VIEWPORT, ViewporterInterfaces.VIEWPORT,
+                version(viewporter), null, surface);
+    }
+
+    void setViewport(Pointer viewport, int srcXFixed, int srcYFixed, int srcWFixed, int srcHFixed, int dstW, int dstH) {
+        send(viewport, ViewporterInterfaces.SET_SOURCE, srcXFixed, srcYFixed, srcWFixed, srcHFixed);
+        send(viewport, ViewporterInterfaces.SET_DESTINATION, dstW, dstH);
+    }
+
+    void destroyViewport(Pointer viewport) { destroy(viewport, ViewporterInterfaces.DESTROY); }
+
     Parent parent(Output output, String title, Runnable configure, Runnable lost) {
         return new Parent(output, title, configure, lost);
     }
@@ -353,6 +382,14 @@ final class DirectWayland implements AutoCloseable {
         if (writeSource != null) writeSource.cancel();
         closeSeat();
         for (Output output : outputs.values()) output.close();
+        if (alphaModifier != null) {
+            destroy(alphaModifier, AlphaModifierInterfaces.DESTROY);
+            alphaModifier = null;
+        }
+        if (viewporter != null) {
+            destroy(viewporter, ViewporterInterfaces.DESTROY);
+            viewporter = null;
+        }
         if (buffers != null) buffers.close();
         lib.wl_display_flush(display);
         lib.wl_display_disconnect(display);

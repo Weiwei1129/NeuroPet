@@ -12,6 +12,8 @@ import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.awt.image.SinglePixelPackedSampleModel;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -453,11 +455,14 @@ public final class WaylandRenderer implements Runnable {
         Rectangle bounds;
         int flags, width, height;
         long revision, maskRevision;
+        private long surfaceRevision;
         Memory bytes;
         Pointer surface;
         LinuxHelper.FileDrag drag;
         final List<Rectangle> mask = new ArrayList<>();
-        int[] lastPixels; // pixel data last painted to the Cairo surface
+        private GenericNativeImage lastImage;
+        int[] lastPixels; // pixel data last committed for this sprite
+        private boolean maskValid;
 
         Sprite(int id) { this.id = id; }
 
@@ -466,10 +471,21 @@ public final class WaylandRenderer implements Runnable {
             flags = frame.flags;
             drag = frame.drag;
             if (frame.image == null) return;
+            boolean needsMask = (flags & (CLICK_THROUGH | MENU)) == 0;
+            if (!needsMask && maskValid) {
+                mask.clear();
+                maskValid = false;
+            }
+            if (frame.image == lastImage && lastPixels != null) {
+                if (needsMask && !maskValid) {
+                    rebuildMask(lastPixels);
+                    maskRevision = ++nextRevision;
+                }
+                return;
+            }
             BufferedImage original = frame.image.getManagedImage();
             int newWidth = original.getWidth();
             int newHeight = original.getHeight();
-            boolean allocate = surface == null || newWidth != width || newHeight != height;
             if (original.getType() != BufferedImage.TYPE_INT_ARGB_PRE) {
                 BufferedImage converted = new BufferedImage(newWidth, newHeight, BufferedImage.TYPE_INT_ARGB_PRE);
                 Graphics2D graphics = converted.createGraphics();
@@ -480,65 +496,112 @@ public final class WaylandRenderer implements Runnable {
                 }
                 original = converted;
             }
-            int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, newWidth, newHeight, null);
-            if (!allocate && Arrays.equals(lastPixels, pixels)) return;
-            boolean maskChanged = allocate;
-            if (!maskChanged) {
+            int[] pixels = argbPrePixels(original, newWidth, newHeight);
+            boolean dimsChanged = lastPixels == null || newWidth != width || newHeight != height;
+            if (!dimsChanged && Arrays.equals(lastPixels, pixels)) {
+                lastImage = frame.image;
+                if (needsMask && !maskValid) {
+                    rebuildMask(lastPixels);
+                    maskRevision = ++nextRevision;
+                }
+                return;
+            }
+            if (dimsChanged) {
+                releaseSurface();
+                width = newWidth;
+                height = newHeight;
+            }
+            boolean maskChanged = false;
+            if (needsMask) {
+                maskChanged = dimsChanged || !maskValid;
                 for (int i = 0; i < pixels.length && !maskChanged; i++)
                     maskChanged = (lastPixels[i] >>> 24 == 0) != (pixels[i] >>> 24 == 0);
             }
-            if (allocate) {
-                close();
-                width = newWidth;
-                height = newHeight;
-                bytes = new Memory((long) pixels.length * Integer.BYTES);
-                surface = cairo.cairo_image_surface_create_for_data(bytes, 0, width, height, width * 4);
-                if (cairo.cairo_surface_status(surface) != 0) {
-                    close();
-                    return;
-                }
-            }
-            cairo.cairo_surface_flush(surface);
-            bytes.write(0, pixels, 0, pixels.length);
-            cairo.cairo_surface_mark_dirty(surface);
+            lastImage = frame.image;
             lastPixels = pixels;
             revision = ++nextRevision;
             if (maskChanged) {
                 maskRevision = revision;
-                mask.clear();
-                for (int y = 0; y < height; y++) {
-                    int start = -1;
-                    for (int x = 0; x <= width; x++) {
-                        boolean visible = x < width && (pixels[y * width + x] >>> 24) != 0;
-                        if (visible && start < 0) start = x;
-                        if (!visible && start >= 0) {
-                            mask.add(new Rectangle(start, y, x - start, 1));
-                            start = -1;
-                        }
-                    }
-                }
+                rebuildMask(pixels);
             }
         }
 
-        boolean visible() { return bounds != null && surface != null && (flags >>> 8) != 0; }
+        private void rebuildMask(int[] pixels) {
+            mask.clear();
+            for (int y = 0; y < height; y++) {
+                int start = -1;
+                for (int x = 0; x <= width; x++) {
+                    boolean visible = x < width && (pixels[y * width + x] >>> 24) != 0;
+                    if (visible && start < 0) start = x;
+                    if (!visible && start >= 0) {
+                        mask.add(new Rectangle(start, y, x - start, 1));
+                        start = -1;
+                    }
+                }
+            }
+            maskValid = true;
+        }
+
+        Pointer cairoSurface() {
+            if (lastPixels == null) return null;
+            if (surface == null) {
+                bytes = new Memory((long) lastPixels.length * Integer.BYTES);
+                surface = cairo.cairo_image_surface_create_for_data(bytes, 0, width, height, width * 4);
+                if (cairo.cairo_surface_status(surface) != 0) {
+                    releaseSurface();
+                    return null;
+                }
+                surfaceRevision = -1;
+            }
+            if (surfaceRevision != revision) {
+                cairo.cairo_surface_flush(surface);
+                bytes.write(0, lastPixels, 0, lastPixels.length);
+                cairo.cairo_surface_mark_dirty(surface);
+                surfaceRevision = revision;
+            }
+            return surface;
+        }
+
+        boolean visible() { return bounds != null && lastPixels != null && (flags >>> 8) != 0; }
         boolean interactive() { return (flags & CLICK_THROUGH) == 0; }
 
         boolean hit(Point p) {
             if (!visible() || !interactive() || !bounds.contains(p)) return false;
             if (id == activeMenu) return true;
-            long x = (long)(p.x - bounds.x) * width / bounds.width;
-            long y = (long)(p.y - bounds.y) * height / bounds.height;
-            return (bytes.getInt(4 * (y * width + x)) >>> 24) != 0;
+            int x = (int) ((long) (p.x - bounds.x) * width / bounds.width);
+            int y = (int) ((long) (p.y - bounds.y) * height / bounds.height);
+            if (x < 0 || x >= width || y < 0 || y >= height) return false;
+            return (lastPixels[y * width + x] >>> 24) != 0;
         }
 
-        @Override public void close() {
+        private void releaseSurface() {
             if (surface != null) cairo.cairo_surface_destroy(surface);
             if (bytes != null) bytes.close();
             surface = null;
             bytes = null;
+            surfaceRevision = 0;
+        }
+
+        @Override public void close() {
+            releaseSurface();
+            lastImage = null;
             lastPixels = null;
             mask.clear();
+            maskValid = false;
         }
+    }
+
+    private static int[] argbPrePixels(BufferedImage image, int width, int height) {
+        if (image.getType() == BufferedImage.TYPE_INT_ARGB_PRE
+                && image.getRaster().getDataBuffer() instanceof DataBufferInt
+                && image.getRaster().getSampleModel() instanceof SinglePixelPackedSampleModel) {
+            DataBufferInt db = (DataBufferInt) image.getRaster().getDataBuffer();
+            SinglePixelPackedSampleModel sm = (SinglePixelPackedSampleModel) image.getRaster().getSampleModel();
+            if (sm.getScanlineStride() == width && db.getOffset() == 0 && db.getData().length == width * height) {
+                return db.getData();
+            }
+        }
+        return (int[]) image.getRaster().getDataElements(0, 0, width, height, null);
     }
 
     private static class Drag {
@@ -695,7 +758,7 @@ public final class WaylandRenderer implements Runnable {
         }
 
         private final class SpriteSurface implements AutoCloseable {
-            final Pointer surface, role;
+            final Pointer surface, role, alphaModifier, viewport;
             final List<WaylandSubsurfaces.Buffer> buffers = new ArrayList<>(3);
             final Point position = new Point();
             Rectangle crop;
@@ -703,14 +766,26 @@ public final class WaylandRenderer implements Runnable {
             long maskRevision, revision;
             int renderedScale, renderedOpacity, shapeFlags, spriteWidth, spriteHeight;
             boolean positioned, waitingForBuffer;
+            private int[] alphaScratch;
 
             SpriteSurface(Pointer host) {
                 surface = direct.surface();
-                role = subsurfaces.child(surface, host);
-                if (role == null) {
+                Pointer createdRole = null, createdAlpha = null, createdViewport = null;
+                try {
+                    createdRole = subsurfaces.child(surface, host);
+                    if (createdRole == null) throw new IllegalStateException("Could not create sprite subsurface");
+                    createdAlpha = direct.alphaSurface(surface);
+                    createdViewport = direct.viewport(surface);
+                } catch (RuntimeException | LinkageError e) {
+                    if (createdAlpha != null) direct.destroyAlphaSurface(createdAlpha);
+                    if (createdViewport != null) direct.destroyViewport(createdViewport);
+                    if (createdRole != null) subsurfaces.destroyChild(createdRole);
                     direct.destroySurface(surface);
-                    throw new IllegalStateException("Could not create sprite subsurface");
+                    throw e;
                 }
+                role = createdRole;
+                alphaModifier = createdAlpha;
+                viewport = createdViewport;
                 eventWindows.put(surface, this);
             }
 
@@ -720,21 +795,49 @@ public final class WaylandRenderer implements Runnable {
                         view.width, view.height);
                 int opacity = sprite.flags >>> 8;
                 int nextShape = (sprite.id == activeMenu ? MENU : 0) | (sprite.flags & CLICK_THROUGH);
+                boolean gpuAlpha = alphaModifier != null;
+                boolean gpuViewport = viewport != null;
                 boolean layoutChanged = !nextCrop.equals(crop)
                         || renderedScale != scale || spriteWidth != sprite.bounds.width
                         || spriteHeight != sprite.bounds.height;
-                boolean pixelsChanged = layoutChanged || revision != sprite.revision || renderedOpacity != opacity;
+                boolean pixelsChanged = !positioned || revision != sprite.revision
+                        || (!gpuViewport && layoutChanged)
+                        || (!gpuAlpha && renderedOpacity != opacity);
+                boolean viewportChanged = gpuViewport && (!positioned || layoutChanged || revision != sprite.revision);
+                boolean alphaChanged = gpuAlpha && (!positioned || renderedOpacity != opacity);
                 boolean inputChanged = layoutChanged || maskRevision != sprite.maskRevision || shapeFlags != nextShape;
                 if (pixelsChanged) {
-                    WaylandSubsurfaces.Buffer buffer = acquire(view.width * scale, view.height * scale);
+                    int bufferWidth = gpuViewport ? sprite.width : view.width * scale;
+                    int bufferHeight = gpuViewport ? sprite.height : view.height * scale;
+                    WaylandSubsurfaces.Buffer buffer = acquire(bufferWidth, bufferHeight);
                     if (buffer == null) {
                         waitingForBuffer = true;
                         return false;
                     }
                     waitingForBuffer = false;
-                    paint(buffer, sprite, nextCrop, scale, opacity);
-                    subsurfaces.attach(surface, buffer, scale);
+                    if (gpuViewport) {
+                        int[] src = (gpuAlpha || opacity == 255)
+                                ? sprite.lastPixels
+                                : premultiply(sprite.lastPixels, opacity);
+                        buffer.pixels.write(0, src, 0, src.length);
+                        subsurfaces.attachViewport(surface, buffer, view.width, view.height);
+                    } else {
+                        paint(buffer, sprite, nextCrop, scale, gpuAlpha ? 255 : opacity);
+                        subsurfaces.attach(surface, buffer, scale);
+                    }
                 }
+                if (viewportChanged) {
+                    long maxW = (long) sprite.width << 8;
+                    long maxH = (long) sprite.height << 8;
+                    int sx = (int) Math.max(0, Math.min(maxW - 1, (long) nextCrop.x * maxW / sprite.bounds.width));
+                    int sy = (int) Math.max(0, Math.min(maxH - 1, (long) nextCrop.y * maxH / sprite.bounds.height));
+                    int ex = (int) Math.max(sx + 1, Math.min(maxW,
+                            ((long) (nextCrop.x + nextCrop.width) * maxW + sprite.bounds.width - 1) / sprite.bounds.width));
+                    int ey = (int) Math.max(sy + 1, Math.min(maxH,
+                            ((long) (nextCrop.y + nextCrop.height) * maxH + sprite.bounds.height - 1) / sprite.bounds.height));
+                    direct.setViewport(viewport, sx, sy, ex - sx, ey - sy, view.width, view.height);
+                }
+                if (alphaChanged) direct.setAlphaMultiplier(alphaModifier, opacity);
                 boolean shapeChanged = inputChanged && updateShape(sprite, nextCrop, nextShape);
                 boolean moved = !positioned || x != position.x || y != position.y;
                 if (moved) {
@@ -742,7 +845,7 @@ public final class WaylandRenderer implements Runnable {
                     position.setLocation(x, y);
                     positioned = true;
                 }
-                if (pixelsChanged || shapeChanged) subsurfaces.commit(surface);
+                if (pixelsChanged || viewportChanged || alphaChanged || shapeChanged) subsurfaces.commit(surface);
                 crop = nextCrop;
                 revision = sprite.revision;
                 maskRevision = sprite.maskRevision;
@@ -751,7 +854,20 @@ public final class WaylandRenderer implements Runnable {
                 shapeFlags = nextShape;
                 spriteWidth = sprite.bounds.width;
                 spriteHeight = sprite.bounds.height;
-                return moved || pixelsChanged || shapeChanged;
+                return moved || pixelsChanged || viewportChanged || alphaChanged || shapeChanged;
+            }
+
+            private int[] premultiply(int[] src, int opacity) {
+                if (alphaScratch == null || alphaScratch.length != src.length) alphaScratch = new int[src.length];
+                for (int i = 0; i < src.length; i++) {
+                    int p = src[i];
+                    int a = ((p >>> 24) * opacity + 127) / 255;
+                    int r = (((p >>> 16) & 255) * opacity + 127) / 255;
+                    int g = (((p >>> 8) & 255) * opacity + 127) / 255;
+                    int b = ((p & 255) * opacity + 127) / 255;
+                    alphaScratch[i] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+                return alphaScratch;
             }
 
             private WaylandSubsurfaces.Buffer acquire(int width, int height) {
@@ -771,6 +887,22 @@ public final class WaylandRenderer implements Runnable {
             }
 
             private void paint(WaylandSubsurfaces.Buffer buffer, Sprite sprite, Rectangle clip, int scale, int alpha) {
+                if (alpha == 255 && scale == 1 && sprite.bounds.width == sprite.width
+                        && sprite.bounds.height == sprite.height) {
+                    int[] src = sprite.lastPixels;
+                    int sw = sprite.width;
+                    if (clip.x == 0 && clip.y == 0 && clip.width == sw && clip.height == sprite.height) {
+                        buffer.pixels.write(0, src, 0, src.length);
+                    } else {
+                        for (int row = 0; row < clip.height; row++) {
+                            buffer.pixels.write((long) row * buffer.width * Integer.BYTES,
+                                    src, (clip.y + row) * sw + clip.x, clip.width);
+                        }
+                    }
+                    return;
+                }
+                Pointer srcSurface = sprite.cairoSurface();
+                if (srcSurface == null) throw new IllegalStateException("could not prepare sprite Cairo surface");
                 Pointer image = cairo.cairo_image_surface_create_for_data(buffer.pixels, 0,
                         buffer.width, buffer.height, buffer.width * 4);
                 Pointer cr = cairo.cairo_create(image);
@@ -784,7 +916,7 @@ public final class WaylandRenderer implements Runnable {
                     cairo.cairo_translate(cr, -clip.x, -clip.y);
                     cairo.cairo_scale(cr, (double) sprite.bounds.width / sprite.width,
                             (double) sprite.bounds.height / sprite.height);
-                    cairo.cairo_set_source_surface(cr, sprite.surface, 0, 0);
+                    cairo.cairo_set_source_surface(cr, srcSurface, 0, 0);
                     cairo.cairo_paint_with_alpha(cr, alpha / 255.0);
                 } finally {
                     cairo.cairo_destroy(cr);
@@ -822,6 +954,8 @@ public final class WaylandRenderer implements Runnable {
             @Override public void close() {
                 if (region != null) cairo.cairo_region_destroy(region);
                 eventWindows.remove(surface);
+                if (alphaModifier != null) direct.destroyAlphaSurface(alphaModifier);
+                if (viewport != null) direct.destroyViewport(viewport);
                 subsurfaces.destroyChild(role);
                 if (surface.equals(pointerSurface)) {
                     pointerSurface = null;
@@ -918,6 +1052,8 @@ public final class WaylandRenderer implements Runnable {
         }
 
         private boolean startFileDrag(DragStart start, Sprite sprite) {
+            Pointer srcSurface = sprite.cairoSurface();
+            if (srcSurface == null) return false;
             Rectangle crop = sprite.drag.area;
             double zoom = Math.min(1, 64.0 / Math.max(crop.width, crop.height));
             int width = Math.max(1, (int) Math.ceil(crop.width * zoom));
@@ -935,7 +1071,7 @@ public final class WaylandRenderer implements Runnable {
                 cairo.cairo_translate(cr, -crop.x, -crop.y);
                 cairo.cairo_scale(cr, (double) sprite.bounds.width / sprite.width,
                         (double) sprite.bounds.height / sprite.height);
-                cairo.cairo_set_source_surface(cr, sprite.surface, 0, 0);
+                cairo.cairo_set_source_surface(cr, srcSurface, 0, 0);
                 cairo.cairo_paint(cr);
             } finally {
                 cairo.cairo_destroy(cr);

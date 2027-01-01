@@ -71,6 +71,13 @@ final class WaylandSubsurfaces implements AutoCloseable {
         request(surface, 2, 0, 0, buffer.width / scale, buffer.height / scale);
     }
 
+    void attachViewport(Pointer surface, Buffer buffer, int damageWidth, int damageHeight) {
+        buffer.busy = true;
+        request(surface, 8, 1);
+        request(surface, 1, buffer.object, 0, 0);
+        request(surface, 2, 0, 0, damageWidth, damageHeight);
+    }
+
     Buffer buffer(int width, int height, Runnable released) {
         return new Buffer(width, height, released);
     }
