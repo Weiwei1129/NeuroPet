@@ -55,10 +55,9 @@ experimental or unverified.
 
 ### Linux (experimental, native Wayland)
 
-1. Build and copy the JAR and `Start.sh` as above. Install GTK 3, GLib/GIO,
-   and Cairo. On Debian and Ubuntu, GTK 3 is packaged as `libgtk-3-0t64`
-   or `libgtk-3-0`, depending on the release. For compositors that support
-   Layer Shell, also install `libgtk-layer-shell0`.
+1. Build and copy the JAR and `Start.sh` as above. Install the system
+   Wayland client library, GLib/GIO, and Cairo. On Debian and Ubuntu, the
+   Wayland client and Cairo packages are `libwayland-client0` and `libcairo2`.
 2. Run `sh source/package/prepare-wayland.sh /path/to/NeuroPet` from the
    repository to install standalone Nashorn in the extracted folder.
 3. In a Wayland session with `zwlr_layer_shell_v1` or the GNOME extension
@@ -69,8 +68,9 @@ experimental or unverified.
    The JetBrains Runtime must include WLToolkit. The launcher also looks
    for a `wayland-jre` directory in the extracted folder.
 
-Each pet, caption, menu, prop, and effect uses a Wayland subsurface under its
-monitor's transparent overlay. Movements are applied together per monitor.
+The overlay renderer connects directly to Wayland on one thread in the Java
+process. Each pet, caption, menu, prop, and effect uses a Wayland subsurface
+under its monitor's transparent overlay. Movements are applied together per monitor.
 Moving a sprite reuses its pixel buffer and input region. The right-click
 menu opens beside the pet. Decorative animations such as hearts and fireworks
 let pointer input through. Settings and controls use native Wayland Swing

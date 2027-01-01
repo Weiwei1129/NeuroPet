@@ -2,28 +2,17 @@ package com.group_finity.mascot.wayland;
 
 import com.group_finity.mascot.generic.GenericNativeImage;
 import com.group_finity.mascot.linux.GLib;
-import com.group_finity.mascot.linux.GtkNative;
-import com.group_finity.mascot.linux.GtkNative.Rect;
 import com.group_finity.mascot.linux.LinuxHelper;
 import com.group_finity.mascot.linux.SessionBus;
 import com.group_finity.mascot.linux.SessionBus.Variant;
-import com.sun.jna.Callback;
 import com.sun.jna.Memory;
-import com.sun.jna.Native;
-import com.sun.jna.NativeLong;
 import com.sun.jna.Pointer;
-import com.sun.jna.StringArray;
-import com.sun.jna.ptr.DoubleByReference;
-import com.sun.jna.ptr.IntByReference;
 
+import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
-import java.util.Arrays;
-import java.net.URI;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -37,25 +26,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import static com.group_finity.mascot.linux.GtkNative.GDK;
-import static com.group_finity.mascot.linux.GtkNative.GTK;
-import static com.group_finity.mascot.linux.GtkNative.OBJECT;
-
 /**
- * GTK Wayland renderer running on a dedicated platform thread inside the NeuroPet JVM.
- * Replaces the separate {@code WaylandOverlayHelper} process. Sprite updates are delivered
- * through an in-memory queue ({@link WaylandDesktop#update}) instead of a binary pipe.
+ * Wayland renderer running on a dedicated platform thread inside the NeuroPet JVM.
+ * The Wayland socket, sprite updates, and GNOME extension signals share one loop.
  * <p>
- * All GTK/GDK/Wayland calls happen on this thread. Input events are reported back to the
+ * All native overlay calls happen on this thread. Input events are reported back to the
  * application through {@link Callbacks}, which dispatches them on the Swing EDT.
  */
 public final class WaylandRenderer implements Runnable {
     private static final Logger LOG = Logger.getLogger(WaylandRenderer.class.getName());
     private static final int MENU = 1, FILE_DROP = 2, CLICK_THROUGH = 4, DRAG_FILE = 8, BEHIND = 16;
-    private static final int COPY = 2, BUTTON_PRESS = 4, BUTTON_RELEASE = 7;
-    private static final int INPUT_EVENTS = (1 << 2) | (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13)
-            | (1 << 21) | (1 << 23);
-    private static final int MAX_DROP_BYTES = 1 << 20, MAX_FRAME_BYTES = 256 << 20;
     private static final long FRAME_INTERVAL = TimeUnit.MILLISECONDS.toNanos(33);
     private static final String GNOME = "org.neuropet.GnomeOverlay", GNOME_PATH = "/org/neuropet/GnomeOverlay";
 
@@ -71,12 +51,13 @@ public final class WaylandRenderer implements Runnable {
     }
 
     private final Callbacks callbacks;
-    private final GLib.Sources tasks = new GLib.Sources();
+    private volatile WaylandLoop directLoop;
+    private DirectWayland direct;
+    private boolean directFramesScheduled;
+    private Overlay pointerOverlay;
+    private Pointer pointerSurface;
+    private Point pointerPosition;
     private final OverlayNative.Cairo cairo = GLib.open("cairo", OverlayNative.Cairo.class);
-    private OverlayNative.LayerShell layer;
-    private Pointer uriTarget;
-    private final GtkNative.Signals displaySignals = new GtkNative.Signals();
-    private final List<NativeLong> displayHandlers = new ArrayList<>();
     private final Map<Integer, Sprite> sprites = new TreeMap<>();
     private final Map<Pointer, Overlay> overlays = new LinkedHashMap<>();
     private final Map<Integer, Integer> pressed = new LinkedHashMap<>();
@@ -85,27 +66,17 @@ public final class WaylandRenderer implements Runnable {
     private SessionBus gnome;
     private WaylandSubsurfaces subsurfaces;
     private volatile Throwable renderingFailure;
-    private GLib.Sources.Task monitorTimer;
-    private GLib.Sources.Task pumpTask;
+    private WaylandLoop.Source monitorTimer;
     private int activeMenu;
     private long nextRevision;
     private volatile boolean closed;
     private Thread thread;
     private volatile boolean ready;
-    /** Set by the application thread when new sprite updates are pending; drained by the frame pump on the renderer thread. */
-    private volatile boolean pendingWake;
 
     Thread thread() { return thread; }
 
     private WaylandRenderer(Callbacks callbacks) {
         this.callbacks = callbacks;
-        // Select the Wayland backend before GTK opens its display, since we run in the
-        // same JVM as the application and cannot rely on an inherited environment variable.
-        if (GLib.LIB.g_setenv("GDK_BACKEND", "wayland", 1) != 0) {
-            LOG.warning("Could not set GDK_BACKEND=wayland; GTK may pick the wrong backend");
-        }
-        // GTK-dependent setup (layer shell, subsurfaces, GDK display) is done in run()
-        // after gtk_init_check(), on the renderer thread.
     }
 
     /** Start the renderer on a dedicated thread and await readiness. */
@@ -118,8 +89,17 @@ public final class WaylandRenderer implements Runnable {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!renderer.ready && renderer.renderingFailure == null && renderer.thread.isAlive()) {
             long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) throw new IOException("Wayland renderer did not become ready in time");
-            try { Thread.sleep(1); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("Interrupted waiting for Wayland renderer", e); }
+            if (remaining <= 0) {
+                renderer.shutdown();
+                throw new IOException("Wayland renderer did not become ready in time");
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException e) {
+                renderer.shutdown();
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted waiting for Wayland renderer", e);
+            }
         }
         if (renderer.renderingFailure != null)
             throw new IOException("Wayland renderer failed to start: " + renderer.renderingFailure.getMessage(),
@@ -128,32 +108,29 @@ public final class WaylandRenderer implements Runnable {
         return renderer;
     }
 
-    /** Submit a sprite update from the application thread. Thread-safe. Does not touch GLib. */
+    /** Submit a sprite update from the application thread. */
     void update(int id, Rectangle bounds, GenericNativeImage image, int flags, LinuxHelper.FileDrag drag) {
         synchronized (pending) {
             Frame previous = pending.get(id);
             if (previous != null && previous.same(bounds, image, flags, drag)) return;
             pending.put(id, new Frame(id, bounds, image, flags, drag));
         }
-        pendingWake = true;
+        wakeDirectFrames();
     }
 
-    /** Hide or dispose a sprite. Thread-safe. Does not touch GLib. */
+    /** Hide or dispose a sprite from the application thread. */
     void remove(int id) {
         synchronized (pending) {
             pending.put(id, new Frame(id, new Rectangle(0, 0, -1, 0), null, 0, null));
         }
-        pendingWake = true;
+        wakeDirectFrames();
     }
 
-    /** Shut down the renderer: stop accepting frames and quit the GTK loop.
-     *  Cleanup is performed by the renderer thread in {@link #run()}'s finally block. */
+    /** Stop on the renderer thread and wait for native resources to be released. */
     void shutdown() {
         closed = true;
-        pendingWake = true;
-        // Quit the GTK main loop. Safe to call from any thread; causes the renderer thread's
-        // gtk_main() to return, which triggers run()'s finally block to run close().
-        GTK.gtk_main_quit();
+        WaylandLoop loop = directLoop;
+        if (loop != null) loop.later(0, loop::quit);
         Thread rendererThread = thread;
         if (rendererThread != null && rendererThread != Thread.currentThread()) {
             long deadline = System.currentTimeMillis() + 5000;
@@ -163,73 +140,168 @@ public final class WaylandRenderer implements Runnable {
         }
     }
 
-    @Override public void run() {
+    private void connectGnome(Runnable ownerLost) {
+        SessionBus bus = new SessionBus();
         try {
-            if (GTK.gtk_init_check(null, null) == 0) {
-                renderingFailure = new IllegalStateException("Can't open the Wayland display");
-                callbacks.onError(renderingFailure);
-                return;
-            }
-            // GDK display is only available after GTK initialization, on this thread.
-            uriTarget = GDK.gdk_atom_intern("text/uri-list", 0);
-            layer = OverlayNative.layerShell();
-            if (layer != null) {
-                gnome = null;
-            } else {
-                SessionBus bus = null;
+            String owner = bus.owner(GNOME);
+            bus.subscribe(owner, GNOME, null, GNOME_PATH, null, this::gnomeSignal);
+            bus.watchOwner(GNOME, ownerLost);
+            gnome = bus;
+        } catch (RuntimeException e) {
+            bus.close();
+            throw new IllegalStateException("Enable the NeuroPet Overlay GNOME Shell extension, or use a compositor with zwlr_layer_shell_v1.", e);
+        }
+    }
+
+    private WaylandLoop.Source schedule(int delay, Runnable work) {
+        WaylandLoop loop = directLoop;
+        return loop == null ? null : loop.later(delay, () -> direct.guard(work));
+    }
+
+    private void fail(Throwable failure) {
+        if (renderingFailure == null) renderingFailure = failure;
+        if (directLoop != null) directLoop.quit();
+    }
+
+    @Override public void run() {
+        try (WaylandLoop loop = new WaylandLoop()) {
+            directLoop = loop;
+            try {
+                if (closed) return;
+                direct = new DirectWayland(loop, new DirectEvents(), fileDrop);
+                direct.start();
+                if (!closed && renderingFailure == null) loop.run();
+            } finally {
                 try {
-                    bus = new SessionBus();
-                    String owner = bus.owner(GNOME);
-                    bus.subscribe(owner, GNOME, null, GNOME_PATH, null, this::gnomeSignal);
-                    bus.watchOwner(GNOME, GTK::gtk_main_quit);
-                    gnome = bus;
-                } catch (RuntimeException e) {
-                    if (bus != null) bus.close();
-                    renderingFailure = new IllegalStateException("Enable the NeuroPet Overlay GNOME Shell extension, or use a compositor with zwlr_layer_shell_v1.", e);
-                    callbacks.onError(renderingFailure);
-                    return;
+                    close();
+                } finally {
+                    if (direct != null) direct.close();
+                    directLoop = null;
                 }
             }
-            try {
-                subsurfaces = new WaylandSubsurfaces(
-                        GDK.gdk_wayland_display_get_wl_display(GDK.gdk_display_get_default()),
-                        GDK.gdk_wayland_display_get_wl_compositor(GDK.gdk_display_get_default()));
-            } catch (RuntimeException | LinkageError e) {
-                if (gnome != null) gnome.close();
-                renderingFailure = e;
-                callbacks.onError(e);
-                return;
-            }
-            monitors(10);
-            for (String signal : new String[]{"monitor-added", "monitor-removed"}) {
-                displayHandlers.add(displaySignals.connect(GDK.gdk_display_get_default(), signal,
-                        (GtkNative.SignalObject) (where, monitor, data) -> {
-                            if (gnome == null) monitors(0);
-                            else scheduleMonitors(10);
-                        }));
-            }
-            // Install the frame pump on the renderer thread's GLib main context.
-            // It runs on every idle iteration, drains pending sprite updates, and paces frames at ~30 fps.
-            pumpTask = tasks.add(0, this::framePump);
-            ready = true;
-            callbacks.onReady(gnome != null);
-            GTK.gtk_main();
-            if (renderingFailure != null) {
-                callbacks.onError(renderingFailure);
-            }
-        } catch (Throwable t) {
-            renderingFailure = t;
-            callbacks.onError(t);
+        } catch (RuntimeException | LinkageError e) {
+            renderingFailure = e;
         } finally {
             closed = true;
-            close();
+            if (renderingFailure != null) callbacks.onError(renderingFailure);
         }
+    }
+
+    private void wakeDirectFrames() {
+        if (!ready || closed) return;
+        synchronized (pending) {
+            if (!directFramesScheduled && !pending.isEmpty()) {
+                directFramesScheduled = true;
+                long remaining = nextFrameTime - System.nanoTime();
+                int delay = remaining <= 0 ? 0 : (int) (1 + TimeUnit.NANOSECONDS.toMillis(remaining - 1));
+                schedule(delay, () -> {
+                    applyFrames();
+                    synchronized (pending) { directFramesScheduled = false; }
+                    wakeDirectFrames();
+                });
+            }
+        }
+    }
+
+    private final class DirectEvents implements DirectWayland.Events {
+        @Override public void ready() {
+            subsurfaces = direct.buffers();
+            if (direct.isGnome()) connectGnome(() -> fail(new IllegalStateException("GNOME overlay extension disconnected")));
+            monitors(10);
+        }
+
+        @Override public void outputsChanged() {
+            if (subsurfaces != null) scheduleMonitors(10);
+        }
+
+        @Override public void failure(Throwable error) { fail(error); }
+
+        @Override public void enter(Pointer surface, double x, double y) {
+            pointerSurface = surface;
+            pointerOverlay = overlayAt(surface);
+            motion(x, y);
+        }
+
+        @Override public void leave() {
+            if (pointerOverlay != null && pointerPosition != null) {
+                event("EXIT", pointerOverlay.hovered, pointerPosition, 0);
+                pointerOverlay.hovered = 0;
+            }
+            pointerSurface = null;
+            pointerOverlay = null;
+        }
+
+        @Override public void motion(double x, double y) {
+            if (pointerOverlay == null) return;
+            Point local = pointerOverlay.childOffset(pointerSurface, (int) Math.floor(x), (int) Math.floor(y));
+            pointerPosition = pointerOverlay.global(local);
+            pointerOverlay.pointerMotion(local, pointerPosition);
+        }
+
+        @Override public void button(int serial, int button, boolean down) {
+            if (pointerOverlay != null && pointerPosition != null) {
+                Point local = new Point(pointerPosition);
+                Rectangle bounds = pointerOverlay.geometry();
+                local.translate(-bounds.x, -bounds.y);
+                pointerOverlay.buttonAt(local, pointerPosition, button, down, pointerSurface, serial);
+            } else if (!down && pointerPosition != null) {
+                Integer id = pressed.remove(button);
+                event("RELEASE", id == null ? 0 : id, pointerPosition, button);
+            }
+        }
+
+        @Override public void scroll(int steps) {
+            if (pointerPosition != null && activeMenu != 0 && at(pointerPosition) == activeMenu)
+                event("SCROLL", activeMenu, pointerPosition, steps);
+        }
+
+        @Override public void escape() { escapeMenu(); }
+    }
+
+    private Overlay overlayAt(Pointer surface) {
+        if (surface == null) return null;
+        for (Overlay overlay : overlays.values()) {
+            if ((overlay.parent != null && surface.equals(overlay.parent.surface))
+                    || overlay.eventWindows.containsKey(surface)) return overlay;
+        }
+        return null;
+    }
+
+    private final WaylandFileTransfer.Handler fileDrop = new WaylandFileTransfer.Handler() {
+        @Override public int target(Pointer surface, double x, double y) {
+            Overlay overlay = overlayAt(surface);
+            if (overlay == null) return 0;
+            int id = at(overlay.global(overlay.childOffset(surface, (int) Math.floor(x), (int) Math.floor(y))));
+            Sprite sprite = sprites.get(id);
+            return sprite != null && (sprite.flags & FILE_DROP) != 0 ? id : 0;
+        }
+
+        @Override public void enter(int id) {
+            Sprite sprite = sprites.get(id);
+            if (sprite != null && sprite.bounds != null) event("DROP_ENTER", id, sprite.bounds.getLocation(), 0);
+        }
+
+        @Override public boolean drop(int id, String[] paths) {
+            Sprite sprite = sprites.get(id);
+            if (sprite == null || sprite.bounds == null || (sprite.flags & FILE_DROP) == 0) return false;
+            callbacks.onFileDrop(id, paths);
+            return true;
+        }
+
+        @Override public void ended(int id) { callbacks.onPointer(id, "FILE_DRAG_END", 0, 0, 0, 0, 0); }
+    };
+
+    private void checkReady() {
+        if (ready || overlays.isEmpty()) return;
+        for (Overlay overlay : overlays.values()) if (!overlay.parentDrawn) return;
+        ready = true;
+        callbacks.onReady(gnome != null);
+        wakeDirectFrames();
     }
 
     private void applyFrames() {
         Map<Integer, Frame> batch;
         synchronized (pending) {
-            pendingWake = false;
             batch = new LinkedHashMap<>(pending);
             pending.clear();
             nextFrameTime = System.nanoTime() + FRAME_INTERVAL;
@@ -250,37 +322,6 @@ public final class WaylandRenderer implements Runnable {
             }
         }
         for (Overlay overlay : overlays.values()) overlay.presentSubsurfaces();
-    }
-
-    /** Frame pump running on the renderer thread's GLib main context.
-     *  Drains pending sprite updates and paces frames at ~30 fps. Re-adds itself as an idle source. */
-    private void framePump() {
-        synchronized (pending) {
-            if (closed) return;
-            if (!pendingWake) {
-                // Nothing pending: re-add with a short delay to avoid busy-spinning.
-                pumpTask = tasks.add(5, this::framePump);
-                return;
-            }
-            long remaining = nextFrameTime - System.nanoTime();
-            if (remaining > 0) {
-                // Still within the frame interval: wait before the next frame.
-                pumpTask = tasks.add((int) TimeUnit.NANOSECONDS.toMillis(remaining), this::framePump);
-                return;
-            }
-            pendingWake = false;
-        }
-        applyFrames();
-        synchronized (pending) {
-            if (!pending.isEmpty()) {
-                pendingWake = true;
-                // More work arrived during draining: schedule the next pump after the
-                // normal frame interval instead of busy-spinning with delay 0.
-                pumpTask = tasks.add((int) TimeUnit.NANOSECONDS.toMillis(FRAME_INTERVAL), this::framePump);
-            } else {
-                pumpTask = tasks.add(5, this::framePump);
-            }
-        }
     }
 
     private List<Sprite> ordered() {
@@ -317,29 +358,29 @@ public final class WaylandRenderer implements Runnable {
 
     private void scheduleMonitors(int retries) {
         if (monitorTimer != null) monitorTimer.cancel();
-        monitorTimer = tasks.add(150, () -> {
+        monitorTimer = schedule(150, () -> {
             monitorTimer = null;
             monitors(retries);
         });
     }
 
     private void monitors(int retries) {
-        Map<Pointer, Boolean> current = new LinkedHashMap<>();
-        for (int i = 0; i < GDK.gdk_display_get_n_monitors(GDK.gdk_display_get_default()); i++) {
-            Pointer monitor = GDK.gdk_display_get_monitor(GDK.gdk_display_get_default(), i);
-            if (monitor != null) current.put(monitor, true);
-        }
+        List<Pointer> current = new ArrayList<>();
+        for (DirectWayland.Output output : direct.outputs.values())
+            if (!output.geometry().isEmpty()) current.add(output.proxy);
         for (Pointer monitor : new ArrayList<>(overlays.keySet())) {
-            if (!current.containsKey(monitor)) overlays.remove(monitor).close();
+            if (!current.contains(monitor)) overlays.remove(monitor).close();
         }
         boolean retry = false;
-        for (Pointer monitor : current.keySet()) {
+        for (Pointer monitor : current) {
             try {
                 Overlay overlay = overlays.get(monitor);
                 if (overlay == null) overlays.put(monitor, new Overlay(monitor));
                 else if (gnome != null) overlay.register();
+                else if (overlay.parentDrawn) overlay.configure(false);
             } catch (IllegalStateException e) {
-                if (retries > 0 && e.getMessage().contains(GNOME + ".InvalidOverlay")) retry = true;
+                if (retries > 0 && String.valueOf(e.getMessage()).contains(GNOME + ".InvalidOverlay")) retry = true;
+                else if (!ready) fail(e);
                 else LOG.log(Level.WARNING, "Could not position NeuroPet overlay: " + e.getMessage());
             }
         }
@@ -380,10 +421,8 @@ public final class WaylandRenderer implements Runnable {
     void close() {
         closed = true;
         if (monitorTimer != null) monitorTimer.cancel();
-        for (NativeLong handler : displayHandlers) OBJECT.g_signal_handler_disconnect(GDK.gdk_display_get_default(), handler);
-        displaySignals.clear();
         for (Overlay overlay : overlays.values()) overlay.close();
-        subsurfaces.close();
+        overlays.clear();
         for (Sprite sprite : sprites.values()) sprite.close();
         sprites.clear();
         if (gnome != null) gnome.close();
@@ -398,7 +437,7 @@ public final class WaylandRenderer implements Runnable {
 
         Frame(int id, Rectangle bounds, GenericNativeImage image, int flags, LinuxHelper.FileDrag drag) {
             this.id = id;
-            this.bounds = bounds;
+            this.bounds = new Rectangle(bounds);
             this.image = image;
             this.flags = flags;
             this.drag = drag;
@@ -413,7 +452,7 @@ public final class WaylandRenderer implements Runnable {
         final int id;
         Rectangle bounds;
         int flags, width, height;
-        long revision;
+        long revision, maskRevision;
         Memory bytes;
         Pointer surface;
         LinuxHelper.FileDrag drag;
@@ -427,58 +466,55 @@ public final class WaylandRenderer implements Runnable {
             flags = frame.flags;
             drag = frame.drag;
             if (frame.image == null) return;
-            java.awt.image.BufferedImage original = frame.image.getManagedImage();
+            BufferedImage original = frame.image.getManagedImage();
             int newWidth = original.getWidth();
             int newHeight = original.getHeight();
-            boolean dimsChanged = (newWidth != width || newHeight != height);
-            int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, newWidth, newHeight, null);
-            if (!dimsChanged && surface != null && bytes != null && lastPixels != null
-                    && Arrays.equals(lastPixels, pixels)) {
-                // Pixel data is identical to what is already rendered: no revision bump,
-                // no Memory write, no Cairo paint. Position-only changes are handled by
-                // SpriteSurface.update() via the moved flag.
-                return;
+            boolean allocate = surface == null || newWidth != width || newHeight != height;
+            if (original.getType() != BufferedImage.TYPE_INT_ARGB_PRE) {
+                BufferedImage converted = new BufferedImage(newWidth, newHeight, BufferedImage.TYPE_INT_ARGB_PRE);
+                Graphics2D graphics = converted.createGraphics();
+                try {
+                    graphics.drawImage(original, 0, 0, null);
+                } finally {
+                    graphics.dispose();
+                }
+                original = converted;
             }
-            if (!dimsChanged && surface != null && bytes != null) {
-                // Same dimensions as before: reuse the existing Cairo surface and Memory.
-                // Only the pixel contents changed (e.g. mouth opening); the click-through
-                // mask is unaffected unless the silhouette changes.
-                revision = ++nextRevision;
-                lastPixels = pixels;
-                ByteBuffer bb = ByteBuffer.allocate(pixels.length * 4).order(ByteOrder.nativeOrder());
-                bb.asIntBuffer().put(pixels);
-                byte[] data = bb.array();
-                bytes.write(0, data, 0, data.length);
+            int[] pixels = (int[]) original.getRaster().getDataElements(0, 0, newWidth, newHeight, null);
+            if (!allocate && Arrays.equals(lastPixels, pixels)) return;
+            boolean maskChanged = allocate;
+            if (!maskChanged) {
+                for (int i = 0; i < pixels.length && !maskChanged; i++)
+                    maskChanged = (lastPixels[i] >>> 24 == 0) != (pixels[i] >>> 24 == 0);
+            }
+            if (allocate) {
+                close();
                 width = newWidth;
                 height = newHeight;
-                return;
+                bytes = new Memory((long) pixels.length * Integer.BYTES);
+                surface = cairo.cairo_image_surface_create_for_data(bytes, 0, width, height, width * 4);
+                if (cairo.cairo_surface_status(surface) != 0) {
+                    close();
+                    return;
+                }
             }
-            // Dimensions changed: reallocate and rebuild the click-through mask.
-            close();
-            width = newWidth;
-            height = newHeight;
-            revision = ++nextRevision;
+            cairo.cairo_surface_flush(surface);
+            bytes.write(0, pixels, 0, pixels.length);
+            cairo.cairo_surface_mark_dirty(surface);
             lastPixels = pixels;
-            ByteBuffer bb = ByteBuffer.allocate(pixels.length * 4).order(ByteOrder.nativeOrder());
-            bb.asIntBuffer().put(pixels);
-            byte[] data = bb.array();
-            bytes = new Memory(data.length);
-            bytes.write(0, data, 0, data.length);
-            surface = cairo.cairo_image_surface_create_for_data(bytes, 0, width, height, width * 4);
-            if (cairo.cairo_surface_status(surface) != 0) {
-                close();
-                return;
-            }
-            if ((flags & CLICK_THROUGH) != 0) return;
-            ByteBuffer pixelBuf = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder());
-            for (int y = 0; y < height; y++) {
-                int start = -1;
-                for (int x = 0; x <= width; x++) {
-                    boolean visible = x < width && (pixelBuf.getInt(4 * (y * width + x)) >>> 24) != 0;
-                    if (visible && start < 0) start = x;
-                    if (!visible && start >= 0) {
-                        mask.add(new Rectangle(start, y, x - start, 1));
-                        start = -1;
+            revision = ++nextRevision;
+            if (maskChanged) {
+                maskRevision = revision;
+                mask.clear();
+                for (int y = 0; y < height; y++) {
+                    int start = -1;
+                    for (int x = 0; x <= width; x++) {
+                        boolean visible = x < width && (pixels[y * width + x] >>> 24) != 0;
+                        if (visible && start < 0) start = x;
+                        if (!visible && start >= 0) {
+                            mask.add(new Rectangle(start, y, x - start, 1));
+                            start = -1;
+                        }
                     }
                 }
             }
@@ -512,107 +548,42 @@ public final class WaylandRenderer implements Runnable {
     }
 
     private final class Overlay implements AutoCloseable {
-        final Pointer monitor, window;
-        final GtkNative.Signals signals = new GtkNative.Signals();
+        final Pointer monitor;
         final String token, title;
-        final Map<Pointer, Integer> drops = new HashMap<>();
-        final Map<Pointer, DragStart> exports = new HashMap<>();
         final Map<Integer, SpriteSurface> children = new HashMap<>();
         final Map<Pointer, SpriteSurface> eventWindows = new HashMap<>();
         List<Integer> stacking = new ArrayList<>();
-        NativeLong geometryChanged;
         Rectangle area, screen;
-        Pointer inputParent;
         int[] inputRectangles = new int[256];
         int inputLength;
         boolean parentDrawn;
-        GLib.Sources.Task presentTask;
+        WaylandLoop.Source presentTask;
+        DirectWayland.Parent parent;
+        final List<WaylandSubsurfaces.Buffer> hostBuffers = new ArrayList<>();
+        WaylandSubsurfaces.Buffer hostBuffer;
         DragStart dragStart;
-        Pointer dropContext, dropWindow;
-        int hovered, dropHover;
+        int hovered;
         boolean keyboard;
-        double scrollDelta;
 
         Overlay(Pointer monitor) {
-            this.monitor = OBJECT.g_object_ref(monitor);
-            window = GTK.gtk_window_new(0);
+            this.monitor = monitor;
             token = gnome == null ? null : UUID.randomUUID().toString().replace("-", "");
             title = token == null ? null : "NeuroPet overlay " + token;
-            try {
-                GTK.gtk_widget_set_app_paintable(window, 1);
-                Pointer rgba = GDK.gdk_screen_get_rgba_visual(GTK.gtk_widget_get_screen(window));
-                if (rgba != null) GTK.gtk_widget_set_visual(window, rgba);
-                if (gnome != null) {
-                    GTK.gtk_window_set_title(window, title);
-                    GTK.gtk_window_set_decorated(window, 0);
-                    GTK.gtk_window_set_accept_focus(window, 0);
-                    GTK.gtk_window_set_focus_on_map(window, 0);
-                    register();
-                    geometryChanged = signals.connect(monitor, "notify::geometry",
-                            (GtkNative.SignalObject) (object, property, data) -> scheduleMonitors(10));
-                } else {
-                    layer.gtk_layer_init_for_window(window);
-                    layer.gtk_layer_set_namespace(window, "neuropet");
-                    layer.gtk_layer_set_monitor(window, monitor);
-                    layer.gtk_layer_set_layer(window, 3);
-                    layer.gtk_layer_set_exclusive_zone(window, -1);
-                    for (int edge = 0; edge < 4; edge++) layer.gtk_layer_set_anchor(window, edge, 1);
-                }
-                connect();
-                GTK.gtk_widget_show_all(window);
-            } catch (RuntimeException | LinkageError e) {
-                close();
-                throw e;
-            }
+            if (gnome != null) register();
+            parent = direct.parent(direct.outputs.get(monitor), title, () -> configure(true), this::parentClosed);
         }
 
-        private void connect() {
-            GTK.gtk_widget_add_events(window, INPUT_EVENTS);
-            signals.connect(window, "draw", (GtkNative.Event) (widget, cr, data) -> draw(cr));
-            signals.connect(window, "button-press-event", (GtkNative.Event) (widget, event, data) -> button(event, true));
-            signals.connect(window, "button-release-event", (GtkNative.Event) (widget, event, data) -> button(event, false));
-            signals.connect(window, "motion-notify-event", (GtkNative.Event) (widget, event, data) -> motion(event));
-            signals.connect(window, "enter-notify-event", (GtkNative.Event) (widget, event, data) -> motion(event));
-            signals.connect(window, "leave-notify-event", (GtkNative.Event) (widget, event, data) -> leave(event));
-            signals.connect(window, "key-press-event", (GtkNative.Event) (widget, event, data) -> {
-                if (activeMenu == 0 || !GtkNative.escape(event)) return 0;
-                escapeMenu();
-                return 1;
-            });
-            signals.connect(window, "scroll-event", (GtkNative.Event) (widget, event, data) -> scroll(event));
-            GTK.gtk_drag_dest_set(window, 0, null, 0, COPY);
-            GTK.gtk_drag_dest_add_uri_targets(window);
-            signals.connect(window, "drag-motion", (DragMotion) (widget, context, x, y, time) -> {
-                dragMotion(context, x, y, time);
-                return 0;
-            });
-            signals.connect(window, "drag-leave", (DragLeave) (widget, context, time) -> {
-                dropHover = 0;
-                return 0;
-            });
-            signals.connect(window, "drag-drop", (DragMotion) (widget, context, x, y, time) -> {
-                drop(context, x, y, time);
-                return 0;
-            });
-            signals.connect(window, "drag-data-received", (DragDataReceived) (widget, context, x, y, selection, info, time) -> {
-                receive(context, selection, time);
-                return 0;
-            });
-            signals.connect(window, "drag-data-get", (DragDataGet) (widget, context, selection, info, time) -> {
-                DragStart export = exports.get(context);
-                if (export != null) GTK.gtk_selection_data_set_uris(selection, new StringArray(new String[]{export.uri}, "UTF-8"));
-                return 0;
-            });
-            signals.connect(window, "drag-end", (GtkNative.SignalObject) (widget, context, data) -> {
-                DragStart export = exports.remove(context);
-                if (export != null) callbacks.onPointer(export.id, "FILE_DRAG_END", 0, 0, 0, 0, 0);
+        private void parentClosed() {
+            parentDrawn = false;
+            schedule(0, () -> {
+                if (overlays.remove(monitor, this)) close();
+                if (direct.outputs.containsKey(monitor)) scheduleMonitors(10);
             });
         }
 
         Rectangle physical() {
-            Rect rect = new Rect();
-            GDK.gdk_monitor_get_geometry(monitor, rect);
-            return rect.awt();
+            DirectWayland.Output output = direct.outputs.get(monitor);
+            return output == null ? new Rectangle() : output.geometry();
         }
 
         Rectangle geometry() { return area == null ? physical() : area; }
@@ -630,38 +601,58 @@ public final class WaylandRenderer implements Runnable {
         void setArea(Rectangle work) {
             area = work;
             callbacks.onWorkArea(token, screen, work);
-            GTK.gtk_window_set_default_size(window, work.width, work.height);
-            if (GTK.gtk_widget_get_mapped(window) != 0) {
-                GTK.gtk_window_resize(window, work.width, work.height);
-                schedulePresent();
-            }
+            if (parent != null && parent.configured) configure(false);
         }
 
-        private int draw(Pointer cr) {
-            cairo.cairo_set_operator(cr, 0); // CLEAR
-            cairo.cairo_paint(cr);
-            if (!parentDrawn) {
-                parentDrawn = true;
-                schedulePresent();
+        private void configure(boolean acked) {
+            if (parent.layer) {
+                Rectangle bounds = physical();
+                if (parent.width > 0) bounds.width = parent.width;
+                if (parent.height > 0) bounds.height = parent.height;
+                area = bounds;
             }
-            return 1;
+            Rectangle bounds = geometry();
+            if (bounds.isEmpty()) return;
+            boolean resize = hostBuffer == null || hostBuffer.width != bounds.width || hostBuffer.height != bounds.height;
+            if (resize) {
+                hostBuffer = subsurfaces.buffer(bounds.width, bounds.height, this::releaseHostBuffers);
+                hostBuffers.add(hostBuffer);
+                subsurfaces.attach(parent.surface, hostBuffer, 1);
+                releaseHostBuffers();
+            }
+            if (resize || acked) {
+                subsurfaces.commit(parent.surface);
+                direct.requestFlush();
+            }
+            parentDrawn = true;
+            schedulePresent();
+            checkReady();
+        }
+
+        private void releaseHostBuffers() {
+            for (Iterator<WaylandSubsurfaces.Buffer> it = hostBuffers.iterator(); it.hasNext();) {
+                WaylandSubsurfaces.Buffer old = it.next();
+                if (old != hostBuffer && !old.busy) {
+                    old.close();
+                    it.remove();
+                }
+            }
         }
 
         private void schedulePresent() {
             if (presentTask != null) return;
-            presentTask = tasks.add(0, () -> {
+            presentTask = schedule(0, () -> {
                 presentTask = null;
                 presentSubsurfaces();
             });
         }
 
         private void presentSubsurfaces() {
-            if (!parentDrawn || renderingFailure != null) return;
-            Pointer parentWindow = GTK.gtk_widget_get_window(window);
+            DirectWayland.Output output = direct.outputs.get(monitor);
+            if (!parentDrawn || renderingFailure != null || output == null) return;
             Rectangle monitorBounds = geometry();
-            Pointer parent = GDK.gdk_wayland_window_get_wl_surface(parentWindow);
-            if (parent == null) return;
-            int scale = Math.max(1, GDK.gdk_window_get_scale_factor(parentWindow));
+            Pointer host = parent.surface;
+            int scale = output.scale;
             try {
                 boolean changed = false;
                 List<Integer> order = new ArrayList<>();
@@ -670,7 +661,7 @@ public final class WaylandRenderer implements Runnable {
                     SpriteSurface child = children.get(sprite.id);
                     Rectangle visible = sprite.bounds.intersection(monitorBounds);
                     if (child == null) {
-                        child = new SpriteSurface(parentWindow, parent, visible.width, visible.height);
+                        child = new SpriteSurface(host);
                         children.put(sprite.id, child);
                     }
                     changed |= child.update(sprite, visible, monitorBounds, scale);
@@ -684,7 +675,7 @@ public final class WaylandRenderer implements Runnable {
                     }
                 }
                 if (!order.equals(stacking)) {
-                    Pointer previous = parent;
+                    Pointer previous = host;
                     for (int id : order) {
                         SpriteSurface child = children.get(id);
                         subsurfaces.place(child.role, previous);
@@ -693,53 +684,34 @@ public final class WaylandRenderer implements Runnable {
                     stacking = order;
                     changed = true;
                 }
-                if (!parent.equals(inputParent)) {
-                    subsurfaces.input(parent, inputRectangles, 0);
-                    inputParent = parent;
-                    changed = true;
+                changed |= updateKeyboard(children.containsKey(activeMenu));
+                if (changed) {
+                    subsurfaces.commit(host);
+                    direct.requestFlush();
                 }
-                updateKeyboard(children.containsKey(activeMenu));
-                if (changed) subsurfaces.commit(parent);
             } catch (RuntimeException | LinkageError e) {
-                renderingFailure = e;
-                GTK.gtk_main_quit();
+                fail(e);
             }
         }
 
         private final class SpriteSurface implements AutoCloseable {
-            final Pointer nativeWindow, surface, role;
+            final Pointer surface, role;
             final List<WaylandSubsurfaces.Buffer> buffers = new ArrayList<>(3);
             final Point position = new Point();
             Rectangle crop;
             Pointer region;
-            long revision;
+            long maskRevision, revision;
             int renderedScale, renderedOpacity, shapeFlags, spriteWidth, spriteHeight;
             boolean positioned, waitingForBuffer;
 
-            SpriteSurface(Pointer parentWindow, Pointer parent, int width, int height) {
-                GtkNative.WindowAttr attr = new GtkNative.WindowAttr();
-                attr.windowType = 6; // GDK_WINDOW_SUBSURFACE
-                attr.eventMask = INPUT_EVENTS;
-                attr.width = width;
-                attr.height = height;
-                attr.visual = GDK.gdk_screen_get_rgba_visual(GTK.gtk_widget_get_screen(window));
-                nativeWindow = GDK.gdk_window_new(parentWindow, attr, attr.visual == null ? 0 : 1 << 5);
-                if (nativeWindow == null) throw new IllegalStateException("could not create sprite GDK window");
-                GDK.gdk_wayland_window_set_use_custom_surface(nativeWindow);
-                surface = GDK.gdk_wayland_window_get_wl_surface(nativeWindow);
-                if (surface == null) {
-                    GDK.gdk_window_destroy(nativeWindow);
-                    throw new IllegalStateException("could not create sprite Wayland surface");
-                }
-                role = subsurfaces.child(surface, parent);
+            SpriteSurface(Pointer host) {
+                surface = direct.surface();
+                role = subsurfaces.child(surface, host);
                 if (role == null) {
-                    GDK.gdk_window_destroy(nativeWindow);
-                    throw new IllegalStateException("could not create sprite subsurface");
+                    direct.destroySurface(surface);
+                    throw new IllegalStateException("Could not create sprite subsurface");
                 }
-                GTK.gtk_widget_register_window(window, nativeWindow);
-                GDK.gdk_window_register_dnd(nativeWindow);
-                eventWindows.put(nativeWindow, this);
-                GDK.gdk_window_show(nativeWindow);
+                eventWindows.put(surface, this);
             }
 
             boolean update(Sprite sprite, Rectangle view, Rectangle monitorBounds, int scale) {
@@ -752,7 +724,7 @@ public final class WaylandRenderer implements Runnable {
                         || renderedScale != scale || spriteWidth != sprite.bounds.width
                         || spriteHeight != sprite.bounds.height;
                 boolean pixelsChanged = layoutChanged || revision != sprite.revision || renderedOpacity != opacity;
-                boolean inputChanged = layoutChanged || revision != sprite.revision || shapeFlags != nextShape;
+                boolean inputChanged = layoutChanged || maskRevision != sprite.maskRevision || shapeFlags != nextShape;
                 if (pixelsChanged) {
                     WaylandSubsurfaces.Buffer buffer = acquire(view.width * scale, view.height * scale);
                     if (buffer == null) {
@@ -762,8 +734,6 @@ public final class WaylandRenderer implements Runnable {
                     waitingForBuffer = false;
                     paint(buffer, sprite, nextCrop, scale, opacity);
                     subsurfaces.attach(surface, buffer, scale);
-                    if (crop == null || crop.width != view.width || crop.height != view.height)
-                        GDK.gdk_window_resize(nativeWindow, view.width, view.height);
                 }
                 boolean shapeChanged = inputChanged && updateShape(sprite, nextCrop, nextShape);
                 boolean moved = !positioned || x != position.x || y != position.y;
@@ -775,6 +745,7 @@ public final class WaylandRenderer implements Runnable {
                 if (pixelsChanged || shapeChanged) subsurfaces.commit(surface);
                 crop = nextCrop;
                 revision = sprite.revision;
+                maskRevision = sprite.maskRevision;
                 renderedOpacity = opacity;
                 renderedScale = scale;
                 shapeFlags = nextShape;
@@ -850,22 +821,30 @@ public final class WaylandRenderer implements Runnable {
 
             @Override public void close() {
                 if (region != null) cairo.cairo_region_destroy(region);
-                eventWindows.remove(nativeWindow);
+                eventWindows.remove(surface);
                 subsurfaces.destroyChild(role);
-                GTK.gtk_widget_unregister_window(window, nativeWindow);
-                GDK.gdk_window_destroy(nativeWindow);
+                if (surface.equals(pointerSurface)) {
+                    pointerSurface = null;
+                    pointerOverlay = null;
+                    hovered = 0;
+                }
+                direct.destroySurface(surface);
                 for (WaylandSubsurfaces.Buffer buffer : buffers) buffer.close();
             }
         }
 
-        private void updateKeyboard(boolean menuHere) {
+        private boolean updateKeyboard(boolean menuHere) {
             if (menuHere != keyboard) {
                 keyboard = menuHere;
-                if (gnome == null) layer.gtk_layer_set_keyboard_mode(window, keyboard ? 1 : 0);
-                else try (Variant ignored = gnomeCall("SetKeyboard", "(" + SessionBus.quote(title) + ", " + keyboard + ")")) {
+                if (gnome == null) {
+                    parent.keys(keyboard);
+                    return true;
+                }
+                try (Variant ignored = gnomeCall("SetKeyboard", "(" + SessionBus.quote(title) + ", " + keyboard + ")")) {
                     // GNOME forwards Escape while the menu is open.
                 } catch (RuntimeException e) { LOG.log(Level.WARNING, e.getMessage()); }
             }
+            return false;
         }
 
         private void addInputRectangle(int x, int y, int width, int height) {
@@ -888,18 +867,6 @@ public final class WaylandRenderer implements Runnable {
             return (int)(((long) pixel * size + imageSize - 1) / imageSize);
         }
 
-        private Point local(Pointer event) {
-            DoubleByReference x = new DoubleByReference(), y = new DoubleByReference();
-            if (GDK.gdk_event_get_root_coords(event, x, y) != 0) {
-                Pointer device = GDK.gdk_event_get_device(event);
-                Pointer focused = device == null ? null : GDK.gdk_device_get_window_at_position_double(device, null, null);
-                return childOffset(focused == null ? GDK.gdk_event_get_window(event) : focused,
-                        (int)x.getValue(), (int)y.getValue());
-            }
-            GDK.gdk_event_get_coords(event, x, y);
-            return new Point((int)x.getValue(), (int)y.getValue());
-        }
-
         private Point childOffset(Pointer eventWindow, int x, int y) {
             SpriteSurface child = eventWindows.get(eventWindow);
             if (child != null) {
@@ -914,13 +881,7 @@ public final class WaylandRenderer implements Runnable {
             return new Point(m.x + local.x, m.y + local.y);
         }
 
-        private int button(Pointer pointer, boolean down) {
-            int type = GDK.gdk_event_get_event_type(pointer);
-            if (type != BUTTON_PRESS && type != BUTTON_RELEASE) return 0;
-            IntByReference value = new IntByReference();
-            if (GDK.gdk_event_get_button(pointer, value) == 0) return 0;
-            int button = value.getValue();
-            Point local = local(pointer), p = global(local);
+        private void buttonAt(Point local, Point p, int button, boolean down, Pointer origin, int serial) {
             if (down) {
                 int key = at(p);
                 if (activeMenu != 0 && key != activeMenu) event("DISMISS", activeMenu, p, 0);
@@ -929,7 +890,7 @@ public final class WaylandRenderer implements Runnable {
                     Sprite sprite = sprites.get(key);
                     if (button == 1 && sprite.drag != null
                             && sprite.drag.area.contains(p.x - sprite.bounds.x, p.y - sprite.bounds.y)) {
-                        dragStart = new DragStart(key, sprite.drag.uri, local);
+                        dragStart = new DragStart(key, sprite.drag.uri, local, origin, serial);
                     }
                 }
                 event("PRESS", key, p, button);
@@ -938,30 +899,55 @@ public final class WaylandRenderer implements Runnable {
                 Integer id = pressed.remove(button);
                 event("RELEASE", id == null ? 0 : id, p, button);
             }
-            return 1;
         }
 
-        private int motion(Pointer pointer) {
-            Point local = local(pointer), p = global(local);
-            if (dragStart != null && GTK.gtk_drag_check_threshold(window,
-                    dragStart.local.x, dragStart.local.y, local.x, local.y) != 0) {
+        private void pointerMotion(Point local, Point global) {
+            if (dragStart != null && direct.transfer != null && dragStart.origin != null
+                    && (Math.abs(local.x - dragStart.local.x) > 8 || Math.abs(local.y - dragStart.local.y) > 8)) {
                 DragStart start = dragStart;
                 dragStart = null;
-                Pointer targets = GTK.gtk_target_list_new(null, 0);
-                try {
-                    GTK.gtk_target_list_add_uri_targets(targets, 0);
-                    Pointer context = GTK.gtk_drag_begin_with_coordinates(window, targets, COPY, 1, pointer, -1, -1);
-                    if (context != null) {
-                        exports.put(context, start);
-                        Sprite sprite = sprites.get(start.id);
-                        if (sprite != null && sprite.visible() && sprite.drag != null) setDragIcon(context, sprite);
-                        pressed.remove(1);
-                        event("RELEASE", start.id, p, 1);
-                        callbacks.onPointer(start.id, "FILE_DRAG_BEGIN", 0, 0, 0, 0, 0);
-                        return 1;
-                    }
-                } finally { GTK.gtk_target_list_unref(targets); }
+                Sprite sprite = sprites.get(start.id);
+                if (sprite != null && sprite.drag != null && startFileDrag(start, sprite)) {
+                    pressed.remove(1);
+                    event("RELEASE", start.id, global, 1);
+                    callbacks.onPointer(start.id, "FILE_DRAG_BEGIN", 0, 0, 0, 0, 0);
+                    return;
+                }
             }
+            motionAt(global);
+        }
+
+        private boolean startFileDrag(DragStart start, Sprite sprite) {
+            Rectangle crop = sprite.drag.area;
+            double zoom = Math.min(1, 64.0 / Math.max(crop.width, crop.height));
+            int width = Math.max(1, (int) Math.ceil(crop.width * zoom));
+            int height = Math.max(1, (int) Math.ceil(crop.height * zoom));
+            Pointer icon = direct.surface();
+            WaylandSubsurfaces.Buffer buffer = subsurfaces.buffer(width, height, () -> {});
+            Runnable cleanup = () -> {
+                direct.destroySurface(icon);
+                buffer.close();
+            };
+            Pointer image = cairo.cairo_image_surface_create_for_data(buffer.pixels, 0, width, height, width * 4);
+            Pointer cr = cairo.cairo_create(image);
+            try {
+                cairo.cairo_scale(cr, zoom, zoom);
+                cairo.cairo_translate(cr, -crop.x, -crop.y);
+                cairo.cairo_scale(cr, (double) sprite.bounds.width / sprite.width,
+                        (double) sprite.bounds.height / sprite.height);
+                cairo.cairo_set_source_surface(cr, sprite.surface, 0, 0);
+                cairo.cairo_paint(cr);
+            } finally {
+                cairo.cairo_destroy(cr);
+                cairo.cairo_surface_destroy(image);
+            }
+            subsurfaces.attach(icon, buffer, 1, -width / 2, -height / 2);
+            if (direct.transfer.start(start.id, start.uri, start.origin, start.serial, icon, cleanup)) return true;
+            cleanup.run();
+            return false;
+        }
+
+        private void motionAt(Point p) {
             if (!pressed.isEmpty()) {
                 Map.Entry<Integer, Integer> grab = pressed.entrySet().iterator().next();
                 event("DRAG", grab.getValue(), p, grab.getKey());
@@ -974,115 +960,6 @@ public final class WaylandRenderer implements Runnable {
                 }
                 event("MOVE", key, p, 0);
             }
-            return 1;
-        }
-
-        private void setDragIcon(Pointer context, Sprite sprite) {
-            Rectangle crop = sprite.drag.area;
-            double scale = Math.min(1, 64.0 / Math.max(crop.width, crop.height));
-            int width = Math.max(1, (int) Math.ceil(crop.width * scale));
-            int height = Math.max(1, (int) Math.ceil(crop.height * scale));
-            Pointer icon = cairo.cairo_image_surface_create(0, width, height);
-            try {
-                Pointer cr = cairo.cairo_create(icon);
-                try {
-                    cairo.cairo_scale(cr, scale, scale);
-                    cairo.cairo_translate(cr, -crop.x, -crop.y);
-                    cairo.cairo_scale(cr, (double) sprite.bounds.width / sprite.width,
-                            (double) sprite.bounds.height / sprite.height);
-                    cairo.cairo_set_source_surface(cr, sprite.surface, 0, 0);
-                    cairo.cairo_paint(cr);
-                } finally {
-                    cairo.cairo_destroy(cr);
-                }
-                cairo.cairo_surface_set_device_offset(icon, width / 2.0, height / 2.0);
-                GTK.gtk_drag_set_icon_surface(context, icon);
-            } finally {
-                cairo.cairo_surface_destroy(icon);
-            }
-        }
-
-        private int leave(Pointer pointer) {
-            Point p = global(local(pointer));
-            event("EXIT", hovered, p, 0);
-            hovered = 0;
-            return 0;
-        }
-
-        private int scroll(Pointer pointer) {
-            Point p = global(local(pointer));
-            if (activeMenu == 0 || at(p) != activeMenu) return 0;
-            IntByReference direction = new IntByReference();
-            if (GDK.gdk_event_get_scroll_direction(pointer, direction) == 0) return 0;
-            int steps = direction.getValue() == 0 ? -1 : direction.getValue() == 1 ? 1 : 0;
-            if (direction.getValue() == 4) {
-                DoubleByReference dy = new DoubleByReference();
-                if (GDK.gdk_event_get_scroll_deltas(pointer, null, dy) == 0) return 0;
-                scrollDelta += dy.getValue();
-                steps = (int) scrollDelta;
-                scrollDelta -= steps;
-            }
-            if (steps != 0) event("SCROLL", activeMenu, p, steps);
-            return 1;
-        }
-
-        private int dropAt(Pointer context, Point p) {
-            if ((GDK.gdk_drag_context_get_actions(context) & COPY) == 0) return 0;
-            Pointer match = GDK.gdk_drag_context_list_targets(context);
-            while (match != null && !uriTarget.equals(match.getPointer(0))) match = match.getPointer(Native.POINTER_SIZE);
-            if (match == null) return 0;
-            int key = at(p);
-            return key != 0 && (sprites.get(key).flags & FILE_DROP) != 0 ? key : 0;
-        }
-
-        private int dragMotion(Pointer context, int x, int y, int time) {
-            Pointer destination = GDK.gdk_drag_context_get_dest_window(context);
-            if (destination != null) {
-                dropContext = context;
-                dropWindow = destination;
-            }
-            Point p = global(childOffset(destination, x, y));
-            int key = dropAt(context, p);
-            GDK.gdk_drag_status(context, key == 0 ? 0 : COPY, time);
-            if (key != 0 && key != dropHover) callbacks.onPointer(key, "DROP_ENTER", p.x, p.y, p.x, p.y, 0);
-            dropHover = key;
-            return 1;
-        }
-
-        private int drop(Pointer context, int x, int y, int time) {
-            Pointer destination = GDK.gdk_drag_context_get_dest_window(context);
-            if (destination == null && context.equals(dropContext)) destination = dropWindow;
-            dropContext = dropWindow = null;
-            int key = dropAt(context, global(childOffset(destination, x, y)));
-            if (key == 0) return 0;
-            drops.put(context, key);
-            GTK.gtk_drag_get_data(window, context, uriTarget, time);
-            return 1;
-        }
-
-        private void receive(Pointer context, Pointer selection, int time) {
-            Integer key = drops.remove(context);
-            Sprite sprite = sprites.get(key == null ? 0 : key);
-            List<String> paths = new ArrayList<>();
-            int size = GTK.gtk_selection_data_get_length(selection);
-            if (sprite != null && sprite.bounds != null && (sprite.flags & FILE_DROP) != 0
-                    && size > 0 && size <= MAX_DROP_BYTES) {
-                Pointer uris = GTK.gtk_selection_data_get_uris(selection);
-                if (uris != null) {
-                    try {
-                        for (String value : uris.getStringArray(0, "UTF-8")) {
-                            try {
-                                URI uri = new URI(value);
-                                String host = uri.getAuthority(), path = uri.getPath();
-                                if ("file".equalsIgnoreCase(uri.getScheme()) && (host == null || host.equalsIgnoreCase("localhost"))
-                                        && path != null && path.startsWith("/") && path.indexOf(0) < 0) paths.add(path);
-                            } catch (java.net.URISyntaxException ignored) { }
-                        }
-                    } finally { GLib.LIB.g_strfreev(uris); }
-                }
-            }
-            if (!paths.isEmpty()) callbacks.onFileDrop(key, paths.toArray(new String[0]));
-            GTK.gtk_drag_finish(context, paths.isEmpty() ? 0 : 1, 0, time);
         }
 
         @Override public void close() {
@@ -1090,15 +967,14 @@ public final class WaylandRenderer implements Runnable {
             for (SpriteSurface child : children.values()) child.close();
             children.clear();
             eventWindows.clear();
-            if (geometryChanged != null) OBJECT.g_signal_handler_disconnect(monitor, geometryChanged);
             if (screen != null && !closed) {
                 try (Variant ignored = gnomeCall("Unregister", "(" + SessionBus.quote(title) + ",)")) {
                     callbacks.onWorkAreaRemoved(token);
                 } catch (RuntimeException e) { LOG.log(Level.WARNING, e.getMessage()); }
             }
-            GTK.gtk_widget_destroy(window);
-            OBJECT.g_object_unref(monitor);
-            signals.clear();
+            parent.close();
+            for (WaylandSubsurfaces.Buffer buffer : hostBuffers) buffer.close();
+            hostBuffers.clear();
         }
     }
 
@@ -1106,24 +982,15 @@ public final class WaylandRenderer implements Runnable {
         final int id;
         final String uri;
         final Point local;
-        DragStart(int id, String uri, Point local) { this.id = id; this.uri = uri; this.local = local; }
-    }
-
-    /** Callback for the "drag-motion" and "drag-drop" GTK signals. */
-    private interface DragMotion extends Callback {
-        int invoke(Pointer widget, Pointer context, int x, int y, int time);
-    }
-    /** Callback for the "drag-leave" GTK signal. */
-    private interface DragLeave extends Callback {
-        int invoke(Pointer widget, Pointer context, int time);
-    }
-    /** Callback for the "drag-data-received" GTK signal. */
-    private interface DragDataReceived extends Callback {
-        int invoke(Pointer widget, Pointer context, int x, int y, Pointer selection, int info, int time);
-    }
-    /** Callback for the "drag-data-get" GTK signal. */
-    private interface DragDataGet extends Callback {
-        int invoke(Pointer widget, Pointer context, Pointer selection, int info, int time);
+        final Pointer origin;
+        final int serial;
+        DragStart(int id, String uri, Point local, Pointer origin, int serial) {
+            this.id = id;
+            this.uri = uri;
+            this.local = local;
+            this.origin = origin;
+            this.serial = serial;
+        }
     }
 
 }

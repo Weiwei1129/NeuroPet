@@ -13,7 +13,7 @@ import com.sun.jna.Pointer;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Wayland objects that GTK does not expose, on GTK's existing display connection. */
+/** Shared-memory buffers and synchronized child surfaces for the direct Wayland connection. */
 final class WaylandSubsurfaces implements AutoCloseable {
     private static final int DESTROY = 1; // WL_MARSHAL_FLAG_DESTROY
     private static final int ARGB8888 = 0;
@@ -23,12 +23,7 @@ final class WaylandSubsurfaces implements AutoCloseable {
     private final Memory arguments = new Memory(6L * Native.POINTER_SIZE);
     private final Map<Pointer, Buffer> buffers = new HashMap<>();
     private final Pointer compositor;
-    private Pointer subcompositor, shm;
-    private final Global global = (data, object, id, name, version) -> {
-        if (name.equals("wl_subcompositor")) subcompositor = bind(object, id, name);
-        else if (name.equals("wl_shm")) shm = bind(object, id, name);
-    };
-    private final GlobalRemove removed = (data, object, id) -> {};
+    private final Pointer subcompositor, shm;
     private final Release release = (data, object) -> {
         Buffer current = buffers.get(object);
         if (current != null) {
@@ -38,26 +33,10 @@ final class WaylandSubsurfaces implements AutoCloseable {
     };
     private final Memory bufferListener = listener(release);
 
-    WaylandSubsurfaces(Pointer display, Pointer compositor) {
+    WaylandSubsurfaces(Pointer compositor, Pointer subcompositor, Pointer shm) {
         this.compositor = compositor;
-        try {
-            if (display == null || compositor == null)
-                throw new IllegalStateException("GTK has no Wayland display or compositor");
-            Pointer registry = call(display, 1, "wl_registry", 0, 0, (Object) null);
-            if (registry == null) throw new IllegalStateException("could not open the Wayland registry");
-            try (Memory callbacks = listener(global, removed)) {
-                try {
-                    if (client.wl_proxy_add_listener(registry, callbacks, null) != 0
-                            || client.wl_display_roundtrip(display) < 0 || subcompositor == null || shm == null)
-                        throw new IllegalStateException("compositor did not supply wl_subcompositor and wl_shm");
-                } finally {
-                    client.wl_proxy_destroy(registry);
-                }
-            }
-        } catch (RuntimeException | LinkageError e) {
-            close();
-            throw e;
-        }
+        this.subcompositor = subcompositor;
+        this.shm = shm;
     }
 
     Pointer child(Pointer surface, Pointer parent) {
@@ -82,9 +61,13 @@ final class WaylandSubsurfaces implements AutoCloseable {
     }
 
     void attach(Pointer surface, Buffer buffer, int scale) {
+        attach(surface, buffer, scale, 0, 0);
+    }
+
+    void attach(Pointer surface, Buffer buffer, int scale, int x, int y) {
         buffer.busy = true;
         request(surface, 8, scale);
-        request(surface, 1, buffer.object, 0, 0);
+        request(surface, 1, buffer.object, x, y);
         request(surface, 2, 0, 0, buffer.width / scale, buffer.height / scale);
     }
 
@@ -94,13 +77,6 @@ final class WaylandSubsurfaces implements AutoCloseable {
 
     private void request(Pointer object, int opcode, Object... values) {
         call(object, opcode, null, client.wl_proxy_get_version(object), 0, values);
-    }
-
-    private Pointer bind(Pointer registry, int id, String type) {
-        try (Memory name = new Memory(type.length() + 1L)) {
-            name.setString(0, type, "UTF-8");
-            return call(registry, 0, type, 1, 0, id, name, 1, null);
-        }
     }
 
     private Pointer call(Pointer object, int opcode, String type, int version, int flags, Object... values) {
@@ -189,14 +165,6 @@ final class WaylandSubsurfaces implements AutoCloseable {
         }
     }
 
-    public interface Global extends Callback {
-        void invoke(Pointer data, Pointer registry, int id, String name, int version);
-    }
-
-    public interface GlobalRemove extends Callback {
-        void invoke(Pointer data, Pointer registry, int id);
-    }
-
     public interface Release extends Callback {
         void invoke(Pointer data, Pointer buffer);
     }
@@ -207,7 +175,6 @@ final class WaylandSubsurfaces implements AutoCloseable {
         int wl_proxy_add_listener(Pointer proxy, Pointer listener, Pointer data);
         int wl_proxy_get_version(Pointer proxy);
         void wl_proxy_destroy(Pointer proxy);
-        int wl_display_roundtrip(Pointer display);
     }
 
     public interface LibC extends Library {
