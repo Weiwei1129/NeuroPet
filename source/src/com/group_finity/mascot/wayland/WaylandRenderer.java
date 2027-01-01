@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -60,6 +61,8 @@ public final class WaylandRenderer implements Runnable {
     private Pointer pointerSurface;
     private Point pointerPosition;
     private final OverlayNative.Cairo cairo = GLib.open("cairo", OverlayNative.Cairo.class);
+    private static final int[] EMPTY_MASK = new int[0];
+    private final Map<GenericNativeImage, int[]> maskCache = new WeakHashMap<>();
     private final Map<Integer, Sprite> sprites = new TreeMap<>();
     private final Map<Pointer, Overlay> overlays = new LinkedHashMap<>();
     private final Map<Integer, Integer> pressed = new LinkedHashMap<>();
@@ -427,6 +430,7 @@ public final class WaylandRenderer implements Runnable {
         overlays.clear();
         for (Sprite sprite : sprites.values()) sprite.close();
         sprites.clear();
+        maskCache.clear();
         if (gnome != null) gnome.close();
     }
 
@@ -459,7 +463,7 @@ public final class WaylandRenderer implements Runnable {
         Memory bytes;
         Pointer surface;
         LinuxHelper.FileDrag drag;
-        final List<Rectangle> mask = new ArrayList<>();
+        int[] mask = EMPTY_MASK;
         private GenericNativeImage lastImage;
         int[] lastPixels; // pixel data last committed for this sprite
         private boolean maskValid;
@@ -473,14 +477,11 @@ public final class WaylandRenderer implements Runnable {
             if (frame.image == null) return;
             boolean needsMask = (flags & (CLICK_THROUGH | MENU)) == 0;
             if (!needsMask && maskValid) {
-                mask.clear();
+                mask = EMPTY_MASK;
                 maskValid = false;
             }
             if (frame.image == lastImage && lastPixels != null) {
-                if (needsMask && !maskValid) {
-                    rebuildMask(lastPixels);
-                    maskRevision = ++nextRevision;
-                }
+                if (needsMask && !maskValid) updateMask(frame.image, lastPixels);
                 return;
             }
             BufferedImage original = frame.image.getManagedImage();
@@ -500,10 +501,7 @@ public final class WaylandRenderer implements Runnable {
             boolean dimsChanged = lastPixels == null || newWidth != width || newHeight != height;
             if (!dimsChanged && Arrays.equals(lastPixels, pixels)) {
                 lastImage = frame.image;
-                if (needsMask && !maskValid) {
-                    rebuildMask(lastPixels);
-                    maskRevision = ++nextRevision;
-                }
+                if (needsMask && !maskValid) updateMask(frame.image, lastPixels);
                 return;
             }
             if (dimsChanged) {
@@ -511,33 +509,21 @@ public final class WaylandRenderer implements Runnable {
                 width = newWidth;
                 height = newHeight;
             }
-            boolean maskChanged = false;
-            if (needsMask) {
-                maskChanged = dimsChanged || !maskValid;
-                for (int i = 0; i < pixels.length && !maskChanged; i++)
-                    maskChanged = (lastPixels[i] >>> 24 == 0) != (pixels[i] >>> 24 == 0);
-            }
             lastImage = frame.image;
             lastPixels = pixels;
             revision = ++nextRevision;
-            if (maskChanged) {
-                maskRevision = revision;
-                rebuildMask(pixels);
-            }
+            if (needsMask) updateMask(frame.image, pixels);
         }
 
-        private void rebuildMask(int[] pixels) {
-            mask.clear();
-            for (int y = 0; y < height; y++) {
-                int start = -1;
-                for (int x = 0; x <= width; x++) {
-                    boolean visible = x < width && (pixels[y * width + x] >>> 24) != 0;
-                    if (visible && start < 0) start = x;
-                    if (!visible && start >= 0) {
-                        mask.add(new Rectangle(start, y, x - start, 1));
-                        start = -1;
-                    }
-                }
+        private void updateMask(GenericNativeImage image, int[] pixels) {
+            int[] next = maskCache.get(image);
+            if (next == null) {
+                next = buildMask(pixels, width, height);
+                maskCache.put(image, next);
+            }
+            if (!maskValid || (mask != next && !Arrays.equals(mask, next))) {
+                mask = next;
+                maskRevision = ++nextRevision;
             }
             maskValid = true;
         }
@@ -586,9 +572,56 @@ public final class WaylandRenderer implements Runnable {
             releaseSurface();
             lastImage = null;
             lastPixels = null;
-            mask.clear();
+            mask = EMPTY_MASK;
             maskValid = false;
         }
+    }
+
+    private static int[] buildMask(int[] pixels, int width, int height) {
+        int[] buf = new int[256];
+        int len = 0;
+        int[] prevActive = new int[16];
+        int[] curActive = new int[16];
+        int prevCount = 0;
+        int curCount = 0;
+        for (int y = 0; y < height; y++) {
+            int rowOffset = y * width;
+            int start = -1;
+            for (int x = 0; x <= width; x++) {
+                boolean visible = x < width && (pixels[rowOffset + x] >>> 24) != 0;
+                if (visible && start < 0) start = x;
+                if (!visible && start >= 0) {
+                    int runW = x - start;
+                    int idx = -1;
+                    for (int p = 0; p < prevCount; p++) {
+                        int cand = prevActive[p];
+                        if (buf[cand] == start && buf[cand + 2] == runW) {
+                            idx = cand;
+                            break;
+                        }
+                    }
+                    if (idx >= 0) {
+                        buf[idx + 3]++;
+                    } else {
+                        if (len + 4 > buf.length) buf = Arrays.copyOf(buf, buf.length * 2);
+                        idx = len;
+                        buf[len++] = start;
+                        buf[len++] = y;
+                        buf[len++] = runW;
+                        buf[len++] = 1;
+                    }
+                    if (curCount == curActive.length) curActive = Arrays.copyOf(curActive, curActive.length * 2);
+                    curActive[curCount++] = idx;
+                    start = -1;
+                }
+            }
+            int[] tmp = prevActive;
+            prevActive = curActive;
+            curActive = tmp;
+            prevCount = curCount;
+            curCount = 0;
+        }
+        return len == 0 ? EMPTY_MASK : Arrays.copyOf(buf, len);
     }
 
     private static int[] argbPrePixels(BufferedImage image, int width, int height) {
@@ -619,6 +652,7 @@ public final class WaylandRenderer implements Runnable {
         Rectangle area, screen;
         int[] inputRectangles = new int[256];
         int inputLength;
+        private Memory inputMemory;
         boolean parentDrawn;
         WaylandLoop.Source presentTask;
         DirectWayland.Parent parent;
@@ -929,13 +963,14 @@ public final class WaylandRenderer implements Runnable {
                 if ((flags & CLICK_THROUGH) == 0) {
                     if ((flags & MENU) != 0) addInputRectangle(0, 0, clip.width, clip.height);
                     else {
-                        for (Rectangle run : sprite.mask) {
-                            int left = Math.max(0, scale(run.x, sprite.bounds.width, sprite.width) - clip.x);
-                            int top = Math.max(0, scale(run.y, sprite.bounds.height, sprite.height) - clip.y);
+                        int[] m = sprite.mask;
+                        for (int i = 0; i < m.length; i += 4) {
+                            int left = Math.max(0, scale(m[i], sprite.bounds.width, sprite.width) - clip.x);
+                            int top = Math.max(0, scale(m[i + 1], sprite.bounds.height, sprite.height) - clip.y);
                             int right = Math.min(clip.width,
-                                    scale(run.x + run.width, sprite.bounds.width, sprite.width) - clip.x);
+                                    scale(m[i] + m[i + 2], sprite.bounds.width, sprite.width) - clip.x);
                             int bottom = Math.min(clip.height,
-                                    scale(run.y + run.height, sprite.bounds.height, sprite.height) - clip.y);
+                                    scale(m[i + 1] + m[i + 3], sprite.bounds.height, sprite.height) - clip.y);
                             if (left < right && top < bottom) addInputRectangle(left, top, right - left, bottom - top);
                         }
                     }
@@ -991,10 +1026,14 @@ public final class WaylandRenderer implements Runnable {
         }
 
         private Pointer createInputRegion() {
-            try (Memory rectangles = inputLength == 0 ? null : new Memory((long) inputLength * Integer.BYTES)) {
-                if (rectangles != null) rectangles.write(0, inputRectangles, 0, inputLength);
-                return cairo.cairo_region_create_rectangles(rectangles, inputLength / 4);
+            if (inputLength == 0) return cairo.cairo_region_create_rectangles(null, 0);
+            long needed = (long) inputLength * Integer.BYTES;
+            if (inputMemory == null || inputMemory.size() < needed) {
+                if (inputMemory != null) inputMemory.close();
+                inputMemory = new Memory(Math.max(needed, 1024L));
             }
+            inputMemory.write(0, inputRectangles, 0, inputLength);
+            return cairo.cairo_region_create_rectangles(inputMemory, inputLength / 4);
         }
 
         private int scale(int pixel, int size, int imageSize) {
@@ -1109,6 +1148,10 @@ public final class WaylandRenderer implements Runnable {
                 } catch (RuntimeException e) { LOG.log(Level.WARNING, e.getMessage()); }
             }
             parent.close();
+            if (inputMemory != null) {
+                inputMemory.close();
+                inputMemory = null;
+            }
             for (WaylandSubsurfaces.Buffer buffer : hostBuffers) buffer.close();
             hostBuffers.clear();
         }

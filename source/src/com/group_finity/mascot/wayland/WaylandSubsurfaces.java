@@ -49,11 +49,18 @@ final class WaylandSubsurfaces implements AutoCloseable {
     void commit(Pointer surface) { request(surface, 6); }
 
     void input(Pointer surface, int[] rectangles, int length) {
-        Pointer region = call(compositor, 1, "wl_region", client.wl_proxy_get_version(compositor), 0, (Object) null);
+        Pointer region = call(compositor, 1, "wl_region", DirectClient.wl_proxy_get_version(compositor), 0, (Object) null);
         if (region == null) throw new IllegalStateException("could not create sprite input region");
         try {
-            for (int i = 0; i < length; i += 4)
-                request(region, 1, rectangles[i], rectangles[i + 1], rectangles[i + 2], rectangles[i + 3]);
+            int regionVersion = DirectClient.wl_proxy_get_version(region);
+            long stride = Native.POINTER_SIZE;
+            for (int i = 0; i < length; i += 4) {
+                arguments.setInt(0, rectangles[i]);
+                arguments.setInt(stride, rectangles[i + 1]);
+                arguments.setInt(2 * stride, rectangles[i + 2]);
+                arguments.setInt(3 * stride, rectangles[i + 3]);
+                DirectClient.wl_proxy_marshal_array_flags(region, 1, null, regionVersion, 0, arguments);
+            }
             request(surface, 5, region);
         } finally {
             call(region, 0, null, 1, DESTROY);
@@ -83,19 +90,19 @@ final class WaylandSubsurfaces implements AutoCloseable {
     }
 
     private void request(Pointer object, int opcode, Object... values) {
-        call(object, opcode, null, client.wl_proxy_get_version(object), 0, values);
+        call(object, opcode, null, DirectClient.wl_proxy_get_version(object), 0, values);
     }
 
     private Pointer call(Pointer object, int opcode, String type, int version, int flags, Object... values) {
         if (values.length == 0)
-            return client.wl_proxy_marshal_array_flags(object, opcode, symbol(type), version, flags, null);
+            return DirectClient.wl_proxy_marshal_array_flags(object, opcode, symbol(type), version, flags, null);
         for (int i = 0; i < values.length; i++) {
             long offset = (long) i * Native.POINTER_SIZE;
             Object value = values[i];
             if (value instanceof Integer) arguments.setInt(offset, (Integer) value);
             else arguments.setPointer(offset, (Pointer) value);
         }
-        return client.wl_proxy_marshal_array_flags(object, opcode, symbol(type), version, flags, arguments);
+        return DirectClient.wl_proxy_marshal_array_flags(object, opcode, symbol(type), version, flags, arguments);
     }
 
     private Pointer symbol(String type) {
@@ -182,6 +189,16 @@ final class WaylandSubsurfaces implements AutoCloseable {
         int wl_proxy_add_listener(Pointer proxy, Pointer listener, Pointer data);
         int wl_proxy_get_version(Pointer proxy);
         void wl_proxy_destroy(Pointer proxy);
+    }
+
+    private static final class DirectClient {
+        static {
+            Native.register(DirectClient.class, NativeLibrary.getInstance("wayland-client"));
+        }
+
+        static native Pointer wl_proxy_marshal_array_flags(Pointer object, int opcode, Pointer iface,
+                                                           int version, int flags, Pointer arguments);
+        static native int wl_proxy_get_version(Pointer proxy);
     }
 
     public interface LibC extends Library {
