@@ -39,6 +39,7 @@ final class Online {
         {"claude", "Claude", "https://api.anthropic.com/v1", "\"output_config\":{\"effort\":\"low\"}"},
         {"groq", "Groq", "https://api.groq.com/openai/v1", ""},
         {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", ""},
+        {"aiapi-network", "AI API (aiapi.network)", "https://api.aiapi.network/v1", "\"reasoning_effort\":\"none\""},
         {"other", "其他（自己填網址）", "", ""}};
     static String[] column(int c) { String[] r = new String[SERVICES.length]; for (int i = 0; i < r.length; i++) r[i] = SERVICES[i][c]; return r; }
 
